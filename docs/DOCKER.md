@@ -12,10 +12,10 @@ docker compose pull
 docker compose up -d
 ```
 
-打开 `http://NAS局域网IP:8310`，创建管理员账号，扫码登录小米账号，刷新并启用音箱。在设置中选择 NAS 实际局域网 IPv4。
+打开 `http://NAS局域网IP:18310`，创建管理员账号，扫码登录小米账号，刷新并启用音箱。在设置中选择 NAS 实际局域网 IPv4。
 
 - 必须使用 Linux Docker 的 host 网络，手机、音箱和 NAS 应在可组播通信的同一局域网。普通 bridge 端口映射不能替代组播发现。
-- 默认管理端口 8310、DLNA / 音频代理 8311；AirPlay 2 默认 TCP 7000（可在设置中修改），时钟使用 UDP 319/320。需要允许 mDNS UDP 5353、SSDP UDP 1900 和接收器动态端口。不要只开放管理页面端口。
+- 默认管理端口 18310、DLNA / 音频代理 8311；AirPlay 2 默认 TCP 7000（可在设置中修改），时钟使用 UDP 319/320。需要允许 mDNS UDP 5353、SSDP UDP 1900 和接收器动态端口。不要只开放管理页面端口。
 - 先停止同一台 NAS 上的 MiAir Plus FPK 或旧容器，避免端口、设备广播和重复闹钟冲突。其他 AirPlay 接收服务也可能占用时钟端口。
 - 镜像包含 FFmpeg、修复自定义端口的 Shairport Sync、NQPTP，以及容器自己的 D-Bus / Avahi。不需要挂载宿主机 D-Bus，不需要 `privileged` 或 host PID / IPC。
 - 容器以 root 运行，使用 Docker 默认能力绑定 NQPTP 的低位 UDP 端口；不支持直接加 `user:` 或删除全部 capabilities。数据目录权限默认仅所属用户可访问。

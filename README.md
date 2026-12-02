@@ -42,7 +42,7 @@
 
 ### Docker（Linux x86_64 / ARM64）
 
-使用仓库中的 `compose.yaml`，执行 `docker compose up -d`，访问 `http://NAS局域网IP:8310`。
+使用仓库中的 `compose.yaml`，执行 `docker compose up -d`，访问 `http://NAS局域网IP:18310`。
 镜像为 `bearhero/miair-plus:docker-2.0.9-1`，使用 host 网络，数据保存在 `./data`；内置 FFmpeg 与 AirPlay 2 组件。
 完整安装、迁移、更新及注意事项见 [Docker 部署说明](docs/DOCKER.md)。
 
@@ -55,7 +55,7 @@
 5. 在音乐 App 的 DLNA / AirPlay 输出列表中选择音箱。使用 AirPlay 2 时，先在设置中开启并选择目标音箱。
 6. 设置闹钟时，进入“闹钟 → 新建闹钟”，选择音乐来源、音箱、时间与重复规则，然后保存。
 
-管理页面默认端口为 `8310`，DLNA 与音频代理端口为 `8311`。局域网需要允许设备发现与组播通信，避免客户端隔离或端口冲突。投送名称更改后，音乐 App 可能需要重新打开设备列表以刷新缓存。
+管理页面默认端口为 `18310`，DLNA 与音频代理端口为 `8311`。局域网需要允许设备发现与组播通信，避免客户端隔离或端口冲突。投送名称更改后，音乐 App 可能需要重新打开设备列表以刷新缓存。
 
 ## 兼容范围
 
@@ -83,14 +83,14 @@ cd ..
 cp -R frontend/dist/. internal/web/dist/
 go test ./...
 go build -trimpath -o miair-plus ./cmd/miair-plus
-./miair-plus --data ./data --listen :8310
+./miair-plus --data ./data --listen :18310
 ```
 
 Windows 可用 `Copy-Item frontend/dist/* internal/web/dist -Recurse -Force` 替代 `cp`。`--no-discovery` 可关闭组播广播，用于本地页面开发。
 
 构建 FPK：
 - **GitHub Actions（推荐，正式签名包）**：在仓库 Secrets 中配置 `FNPACK_SIGNING_KEY` 与 `FNPACK_SIGNING_CERT` 后，手动运行 `Build fnOS FPK` 工作流（默认输出 `x86,arm` 分架构签名包，可选 `all` 或关闭 `sign` 生成无签名调试包），在 Linux 环境下使用官方 `fnpack 1.3.3` 构建并保留 Unix 可执行权限。
-- **本地构建**：安装官方 [fnpack](https://developer.fnnas.com/docs/cli/fnpack)（`V1.3.3+` 支持开发者证书签名），运行 GitHub Actions 的 `Build native AirPlay 2 runtime`，将两个架构的运行库分别解压到 `build/native/amd64` 与 `build/native/arm64`。Windows 使用 `scripts/build.ps1 -Fnpack <fnpack.exe路径> -RuntimeDir <build/native绝对路径>`（本地无证书调试可加 `-NoSign`，签名可传 `-Key`/`-Cert` 或先执行 `fnpack cert import`；正式签名包建议在 Linux/macOS 下构建以保留 Unix 可执行权限）；Linux 设置 `MIAIR_RUNTIME_DIR`（可选 `FNPACK_KEY`/`FNPACK_CERT`/`FNPACK_NOSIGN=1`/`MIAIR_FPK_PLATFORM=all|x86|arm|x86,arm`）后运行 `scripts/build.sh`。安装包输出到 `dist/`，原生运行库以 glibc 2.36 为基线。
+- **本地构建**：安装官方 [fnpack](https://developer.fnnas.com/docs/cli/fnpack)（`V1.3.3+`，Windows 可放到仓库 `.tools/fnpack.exe`，`scripts/build.ps1` 会自动识别）。首次签名打包前，在证书和私钥所在目录执行 `fnpack cert import -key ./developer.key -crt ./developer.crt` 导入开发者证书（私钥仅保存在本机，可通过 `fnpack cert status` 查看状态），之后打包会自动签名。运行 GitHub Actions 的 `Build native AirPlay 2 runtime`，将两个架构的运行库分别解压到 `build/native/amd64` 与 `build/native/arm64` 后：Windows 执行 `scripts/build.ps1 -RuntimeDir <build/native绝对路径> -Platform x86,arm`（可选 `-Fnpack`、`-Key`/`-Cert` 或 `-NoSign`）；Linux 设置 `MIAIR_RUNTIME_DIR`（可选 `FNPACK_KEY`/`FNPACK_CERT`/`FNPACK_NOSIGN=1`/`MIAIR_FPK_PLATFORM=all|x86|arm|x86,arm`）后执行 `scripts/build.sh`。正式签名包建议在 Linux/macOS 或上述 GitHub Actions 工作流中构建，以保留 Unix 可执行权限。安装包输出到 `dist/`，原生运行库以 glibc 2.36 为基线。
 
 ## 数据与许可
 
@@ -100,4 +100,4 @@ Windows 可用 `Copy-Item frontend/dist/* internal/web/dist -Recurse -Force` 替
 
 ## 手机飞牛 App 与远程访问
 
-2.0.2 正式版起，应用中心入口通过飞牛统一网关访问 `/app/com.bearhero.miair-plus/`，复用系统域名与 HTTPS，局域网仍可直接访问 8310。移动端使用底部导航，账号、日志、关于位于“更多”。NAS 文件授权能力需要 fnOS 1.2.0401+、飞牛 App 1.34.0+。网关接入及 iOS 真机复测说明见 [手机端排查记录](docs/FNOS-MOBILE.md)。
+2.0.2 正式版起，应用中心入口通过飞牛统一网关访问 `/app/miair-plus/`，复用系统域名与 HTTPS，局域网仍可直接访问 18310。移动端使用底部导航，账号、日志、关于位于“更多”。NAS 文件授权能力需要 fnOS 1.2.0401+、飞牛 App 1.34.0+。网关接入及 iOS 真机复测说明见 [手机端排查记录](docs/FNOS-MOBILE.md)。

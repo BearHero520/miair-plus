@@ -25,7 +25,7 @@ func main() {
 }
 func run() error {
 	data := flag.String("data", "data", "private data directory")
-	listen := flag.String("listen", ":8310", "management listen address")
+	listen := flag.String("listen", ":18310", "management listen address")
 	gatewaySocket := flag.String("gateway-socket", "", "fnOS gateway Unix socket path")
 	noDiscovery := flag.Bool("no-discovery", false, "disable multicast advertising for development")
 	version := flag.Bool("version", false, "print version")

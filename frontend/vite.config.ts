@@ -13,7 +13,7 @@ export default defineConfig({
     port: 5173,
     proxy: {
       '/api': {
-        target: 'http://localhost:8310',
+        target: 'http://localhost:18310',
         changeOrigin: true,
         ws: true,
       },

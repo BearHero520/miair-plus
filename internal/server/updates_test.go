@@ -36,10 +36,10 @@ func TestUpdateDetectionAndCache(t *testing.T) {
 		if r.URL.String() != latestReleaseAPI || r.Header.Get("User-Agent") == "" {
 			t.Fatal("unexpected request")
 		}
-		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"tag_name":"v2.0.10","name":"New release","body":"notes","html_url":"javascript:bad"}`))}, nil
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"tag_name":"v9.9.9","name":"New release","body":"notes","html_url":"javascript:bad"}`))}, nil
 	})}}
 	result := checker.check(context.Background(), false)
-	if !result.Available || result.Latest != "2.0.10" || result.Error != "" || result.URL != releasesURL+"/tag/v2.0.10" {
+	if !result.Available || result.Latest != "9.9.9" || result.Error != "" || result.URL != releasesURL+"/tag/v9.9.9" {
 		t.Fatal(result)
 	}
 	checker.check(context.Background(), false)

@@ -40,8 +40,8 @@ COPY --chmod=755 packaging/docker/entrypoint.sh /usr/local/bin/docker-entrypoint
 COPY packaging/docker/avahi-daemon.conf /etc/avahi/avahi-daemon.conf
 ENV TZ=Asia/Shanghai MIAIR_AUDIO_DIR=/opt/miair-audio PATH=/opt/miair-audio/bin:$PATH
 WORKDIR /data
-EXPOSE 8310/tcp 8311/tcp
+EXPOSE 18310/tcp 8311/tcp
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
-    CMD curl -fsS http://127.0.0.1:8310/api/v1/login/status || exit 1
+    CMD curl -fsS http://127.0.0.1:18310/api/v1/login/status || exit 1
 ENTRYPOINT ["/usr/bin/tini", "-g", "--", "/usr/local/bin/docker-entrypoint.sh"]
-CMD ["miair-plus", "--data", "/data", "--listen", ":8310"]
+CMD ["miair-plus", "--data", "/data", "--listen", ":18310"]

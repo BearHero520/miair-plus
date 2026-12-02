@@ -5,6 +5,7 @@ internal/web/dist/*
 /build/
 /dist/
 /data/
+/.tools/
 *.log
 *.fpk
 *.exe

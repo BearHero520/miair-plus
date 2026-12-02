@@ -14,7 +14,7 @@ func TestGatewayAuthenticationAndWebSocket(t *testing.T) {
 		token, origin string
 		status        int
 	}{{"", "https://nas.example.com", 401}, {token, "https://nas.example.com", 200}, {token, "https://evil.example", 403}} {
-		r := httptest.NewRequest("GET", "https://nas.example.com/app/com.bearhero.miair-plus/api/v1/settings", nil)
+		r := httptest.NewRequest("GET", "https://nas.example.com/app/miair-plus/api/v1/settings", nil)
 		r.Header.Set("Origin", tc.origin)
 		r.Header.Set("Authorization", "Bearer "+tc.token)
 		// Gateway metadata never replaces the application's own authentication.
@@ -30,7 +30,7 @@ func TestGatewayAuthenticationAndWebSocket(t *testing.T) {
 	}
 	srv := httptest.NewServer(a.Handler())
 	defer srv.Close()
-	conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http")+"/app/com.bearhero.miair-plus/api/v1/ws?token="+token, nil)
+	conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http")+"/app/miair-plus/api/v1/ws?token="+token, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

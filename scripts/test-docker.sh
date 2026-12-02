@@ -16,17 +16,17 @@ docker run --rm --network host -v /tmp/test-airplay2:/test:ro -e TEST_AIRPLAY2_R
 docker run --rm --network host -v /tmp/test-airplay:/test:ro -e TEST_FFMPEG=/opt/miair-audio/bin/ffmpeg "$image" /test -test.v -test.timeout=90s
 docker run -d --name miair-docker-test --network host -v miair-docker-test-data:/data "$image"
 for attempt in {1..40}; do
-  if curl -fsS http://127.0.0.1:8310/api/v1/login/status >/tmp/login-status; then break; fi
+  if curl -fsS http://127.0.0.1:18310/api/v1/login/status >/tmp/login-status; then break; fi
   sleep 1
 done
 grep -q '"initialized":false' /tmp/login-status
-curl -fsS http://127.0.0.1:8310/ | grep -q '<html'
-curl -fsS -H 'Content-Type: application/json' -d '{"username":"docker-test","password":"Container-test-209!"}' http://127.0.0.1:8310/api/v1/login/setup | grep -q access_token
+curl -fsS http://127.0.0.1:18310/ | grep -q '<html'
+curl -fsS -H 'Content-Type: application/json' -d '{"username":"docker-test","password":"Container-test-209!"}' http://127.0.0.1:18310/api/v1/login/setup | grep -q access_token
 docker stop --time 30 miair-docker-test
 test "$(docker inspect -f '{{.State.ExitCode}}' miair-docker-test)" = 0
 docker start miair-docker-test
 for attempt in {1..40}; do
-  if curl -fsS http://127.0.0.1:8310/api/v1/login/status >/tmp/login-status; then break; fi
+  if curl -fsS http://127.0.0.1:18310/api/v1/login/status >/tmp/login-status; then break; fi
   sleep 1
 done
 grep -q '"initialized":true' /tmp/login-status

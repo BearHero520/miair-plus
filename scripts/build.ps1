@@ -1,5 +1,5 @@
 param(
-  [string]$Fnpack = 'fnpack',
+  [string]$Fnpack = '',
   [Parameter(Mandatory=$true)][string]$RuntimeDir,
   [string]$Platform = 'all',
   [string]$Key = '',
@@ -8,6 +8,10 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
+if (-not $Fnpack) {
+  $localFnpack = Join-Path $root '.tools\fnpack.exe'
+  $Fnpack = if (Test-Path $localFnpack) { $localFnpack } else { 'fnpack' }
+}
 Push-Location (Join-Path $root 'frontend')
 try {
   npm ci
