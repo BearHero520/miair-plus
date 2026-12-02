@@ -7,6 +7,9 @@ import (
 	"crypto/md5"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -75,5 +78,40 @@ func TestUniversalArchivePermissionsAndChecksum(t *testing.T) {
 		if modes["bin/"+arch+"/miair-plus"] != 0755 {
 			t.Fatal("missing executable bit", arch)
 		}
+	}
+}
+
+func TestFnpackBuildArgsAndPlatforms(t *testing.T) {
+	if got := fnpackBuildArgs("/tmp/stage", "", "", false); !reflect.DeepEqual(got, []string{"build", "--directory", "/tmp/stage"}) {
+		t.Fatalf("default args mismatch: %v", got)
+	}
+	if got := fnpackBuildArgs("/tmp/stage", "dev.key", "dev.crt", false); !reflect.DeepEqual(got, []string{"build", "--directory", "/tmp/stage", "--key", "dev.key", "--cert", "dev.crt"}) {
+		t.Fatalf("signed args mismatch: %v", got)
+	}
+	if got := fnpackBuildArgs("/tmp/stage", "dev.key", "dev.crt", true); !reflect.DeepEqual(got, []string{"build", "--directory", "/tmp/stage", "--nosign"}) {
+		t.Fatalf("nosign args mismatch: %v", got)
+	}
+	platforms, err := parsePlatforms("x86, arm, x86")
+	if err != nil || !reflect.DeepEqual(platforms, []string{"x86", "arm"}) {
+		t.Fatalf("parsePlatforms failed: %v %v", platforms, err)
+	}
+	if _, err := parsePlatforms("mips"); err == nil {
+		t.Fatal("expected unsupported platform error")
+	}
+	dir := t.TempDir()
+	manifest := filepath.Join(dir, "manifest")
+	if err := os.WriteFile(manifest, []byte("appname=com.bearhero.miair-plus\r\nversion=2.0.9\r\nplatform=all\r\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	v, err := readManifestVersion(manifest)
+	if err != nil || v != "2.0.9" {
+		t.Fatalf("unexpected version: %q %v", v, err)
+	}
+	if err := updateManifestPlatform(manifest, "arm"); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := os.ReadFile(manifest)
+	if !strings.Contains(string(raw), "platform=arm") || bytes.Contains(raw, []byte("\r")) {
+		t.Fatalf("manifest platform update failed: %q", string(raw))
 	}
 }

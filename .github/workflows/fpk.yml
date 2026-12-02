@@ -1,0 +1,140 @@
+name: Build fnOS FPK
+on:
+  workflow_dispatch:
+    inputs:
+      platforms:
+        description: 'Target fnOS platform(s)'
+        type: choice
+        default: 'x86,arm'
+        options:
+          - 'x86,arm'
+          - 'all'
+          - 'x86,arm,all'
+          - 'x86'
+          - 'arm'
+      sign:
+        description: 'Sign FPK with FNPACK_SIGNING_KEY / FNPACK_SIGNING_CERT secrets'
+        type: boolean
+        default: true
+permissions:
+  contents: read
+concurrency:
+  group: fpk-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  runtime:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+      - name: Compile native integration tests
+        run: |
+          CGO_ENABLED=0 go test -c -o test-airplay2 ./internal/airplay2
+          CGO_ENABLED=0 go test -c -o test-airplay ./internal/airplay
+      - name: Build against Debian 12
+        run: |
+          mkdir -p runtime-output
+          docker run --rm -v "$PWD:/workspace:ro" -v "$PWD/runtime-output:/out" debian:bookworm bash /workspace/scripts/build-airplay2.sh
+      - name: Test receiver as unprivileged user
+        run: docker run --rm -v "$PWD:/workspace:ro" -v "$PWD/test-airplay2:/test-airplay2:ro" -v "$PWD/test-airplay:/test-airplay:ro" -v "$PWD/runtime-output:/out" debian:bookworm bash /workspace/scripts/test-airplay2.sh
+      - name: Collect runtime
+        run: sudo env XZ_OPT="-T0 -1" tar -C runtime-output -cJf airplay2-runtime-${{ matrix.arch }}.tar.xz bin lib licenses SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fpk-runtime-${{ matrix.arch }}
+          path: airplay2-runtime-${{ matrix.arch }}.tar.xz
+          retention-days: 1
+
+  package:
+    needs: runtime
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install FFmpeg for Go tests
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - name: Install official fnpack 1.3.3
+        run: |
+          curl -fsSL "https://static2.fnnas.com/fnpack/fnpack-1.3.3-linux-amd64" -o "${{ runner.temp }}/fnpack"
+          chmod +x "${{ runner.temp }}/fnpack"
+          sudo mv "${{ runner.temp }}/fnpack" /usr/local/bin/fnpack
+          fnpack --help
+      - name: Download native runtimes
+        uses: actions/download-artifact@v4
+        with:
+          pattern: fpk-runtime-*
+          path: build/runtime-archives
+          merge-multiple: true
+      - name: Extract native runtimes
+        run: |
+          for arch in amd64 arm64; do
+            mkdir -p "build/native/$arch"
+            tar -xJf "build/runtime-archives/airplay2-runtime-$arch.tar.xz" -C "build/native/$arch"
+          done
+      - name: Prepare signing material
+        if: ${{ inputs.sign }}
+        env:
+          SIGNING_KEY: ${{ secrets.FNPACK_SIGNING_KEY }}
+          SIGNING_CERT: ${{ secrets.FNPACK_SIGNING_CERT }}
+        run: |
+          if [ -z "$SIGNING_KEY" ] || [ -z "$SIGNING_CERT" ]; then
+            echo "::error::FNPACK_SIGNING_KEY and FNPACK_SIGNING_CERT secrets are required when sign=true. Configure them in repository secrets or re-run with sign=false for unsigned local debugging."
+            exit 1
+          fi
+          mkdir -p "${{ runner.temp }}/fnpack-cert"
+          chmod 700 "${{ runner.temp }}/fnpack-cert"
+          printf '%s\n' "$SIGNING_KEY" > "${{ runner.temp }}/fnpack-cert/developer.key"
+          printf '%s\n' "$SIGNING_CERT" > "${{ runner.temp }}/fnpack-cert/developer.crt"
+          chmod 600 "${{ runner.temp }}/fnpack-cert/developer.key" "${{ runner.temp }}/fnpack-cert/developer.crt"
+      - name: Build FPK package(s)
+        env:
+          FNPACK: /usr/local/bin/fnpack
+          MIAIR_RUNTIME_DIR: ${{ github.workspace }}/build/native
+          MIAIR_FPK_PLATFORM: ${{ inputs.platforms }}
+          SIGN_ENABLED: ${{ inputs.sign }}
+        run: |
+          if [ "$SIGN_ENABLED" = "true" ]; then
+            export FNPACK_KEY="${{ runner.temp }}/fnpack-cert/developer.key"
+            export FNPACK_CERT="${{ runner.temp }}/fnpack-cert/developer.crt"
+          else
+            export FNPACK_NOSIGN=1
+          fi
+          sh scripts/build.sh
+      - name: Clean up signing material
+        if: always()
+        run: rm -rf "${{ runner.temp }}/fnpack-cert"
+      - name: Write build summary
+        run: |
+          {
+            echo "### fnOS FPK Build"
+            echo "- Platforms: \`${{ inputs.platforms }}\`"
+            echo "- Signed: \`${{ inputs.sign }}\`"
+            echo ""
+            echo '```text'
+            cat dist/SHA256SUMS
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: miair-plus-fpk
+          path: |
+            dist/*.fpk
+            dist/SHA256SUMS
+          retention-days: 14

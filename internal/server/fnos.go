@@ -26,7 +26,12 @@ func fnosCall(ctx context.Context, client *http.Client, method string, data, out
 	if token == "" {
 		return errors.New("飞牛 API 尚未就绪，请在应用中心重新启动 MiAir Plus")
 	}
-	body, err := json.Marshal(map[string]any{"req": method, "appName": "miair-plus", "data": data})
+	body, err := json.Marshal(map[string]any{
+		"reqId":   strconv.FormatInt(time.Now().UnixMilli(), 10),
+		"req":     method,
+		"appName": "com.bearhero.miair-plus",
+		"data":    data,
+	})
 	if err != nil {
 		return err
 	}
@@ -46,12 +51,16 @@ func fnosCall(ctx context.Context, client *http.Client, method string, data, out
 	}
 	var envelope struct {
 		Code *int            `json:"code"`
+		Msg  string          `json:"msg"`
 		Data json.RawMessage `json:"data"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&envelope); err != nil || envelope.Code == nil {
 		return errors.New("飞牛 API 返回格式无效")
 	}
 	if *envelope.Code != 0 {
+		if envelope.Msg != "" {
+			return fmt.Errorf("飞牛 API 调用失败（错误码 %d：%s），请检查应用授权", *envelope.Code, envelope.Msg)
+		}
 		return fmt.Errorf("飞牛 API 调用失败（错误码 %d），请检查应用授权", *envelope.Code)
 	}
 	return json.Unmarshal(envelope.Data, output)

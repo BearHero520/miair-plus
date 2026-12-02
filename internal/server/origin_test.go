@@ -12,14 +12,14 @@ import (
 func TestWebViewAssetsDoNotRequireAPIOrigin(t *testing.T) {
 	a := testAPI(t)
 	page := httptest.NewRecorder()
-	a.GatewayHandler().ServeHTTP(page, httptest.NewRequest("GET", "/app/miair-plus/", nil))
+	a.GatewayHandler().ServeHTTP(page, httptest.NewRequest("GET", "/app/com.bearhero.miair-plus/", nil))
 	assets := regexp.MustCompile(`(?:src|href)="\./(assets/[^" ]+)"`).FindAllStringSubmatch(page.Body.String(), -1)
 	if len(assets) < 2 {
 		t.Fatal("entry JS/CSS absent")
 	}
 	for _, origin := range []string{"null", "https://remote.example"} {
 		for _, asset := range assets {
-			r := httptest.NewRequest("GET", "/app/miair-plus/"+asset[1], nil)
+			r := httptest.NewRequest("GET", "/app/com.bearhero.miair-plus/"+asset[1], nil)
 			r.Host = "127.0.0.1"
 			r.Header.Set("Origin", origin)
 			w := httptest.NewRecorder()
@@ -29,7 +29,7 @@ func TestWebViewAssetsDoNotRequireAPIOrigin(t *testing.T) {
 			}
 		}
 	}
-	r := httptest.NewRequest("POST", "/app/miair-plus/api/v1/login", strings.NewReader(`{}`))
+	r := httptest.NewRequest("POST", "/app/com.bearhero.miair-plus/api/v1/login", strings.NewReader(`{}`))
 	r.Header.Set("Origin", "null")
 	w := httptest.NewRecorder()
 	a.GatewayHandler().ServeHTTP(w, r)
@@ -57,7 +57,7 @@ func TestFnosStrippedHostPort(t *testing.T) {
 		{"spoofed-gateway-headers", "nas.example.com", "https://nas.example.com:8443", token, false, 403},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			r := httptest.NewRequest("GET", "http://"+tc.host+"/app/miair-plus/api/v1/settings", nil)
+			r := httptest.NewRequest("GET", "http://"+tc.host+"/app/com.bearhero.miair-plus/api/v1/settings", nil)
 			r.Header.Set("Origin", tc.origin)
 			r.Header.Set("Authorization", "Bearer "+tc.token)
 			r.Header.Set("X-Trim-Isadmin", "true")
@@ -79,7 +79,7 @@ func TestFnosStrippedHostPort(t *testing.T) {
 		a.GatewayHandler().ServeHTTP(w, r)
 	}))
 	defer srv.Close()
-	conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http")+"/app/miair-plus/api/v1/ws?token="+token, http.Header{"Origin": []string{"https://nas.example.com:8443"}})
+	conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http")+"/app/com.bearhero.miair-plus/api/v1/ws?token="+token, http.Header{"Origin": []string{"https://nas.example.com:8443"}})
 	if err != nil {
 		t.Fatal(err)
 	}

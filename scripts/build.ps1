@@ -1,4 +1,11 @@
-param([string]$Fnpack = 'fnpack', [Parameter(Mandatory=$true)][string]$RuntimeDir)
+param(
+  [string]$Fnpack = 'fnpack',
+  [Parameter(Mandatory=$true)][string]$RuntimeDir,
+  [string]$Platform = 'all',
+  [string]$Key = '',
+  [string]$Cert = '',
+  [switch]$NoSign
+)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
 Push-Location (Join-Path $root 'frontend')
@@ -15,6 +22,10 @@ try {
   Copy-Item -Path 'frontend/dist/*' -Destination 'internal/web/dist' -Recurse -Force
   go test ./...
   if ($LASTEXITCODE) { throw 'Go tests failed' }
-  go run ./cmd/package --fnpack $Fnpack --runtime-dir $RuntimeDir
+  $pkgArgs = @('run', './cmd/package', '--fnpack', $Fnpack, '--runtime-dir', $RuntimeDir, '--platform', $Platform)
+  if ($Key) { $pkgArgs += @('--key', $Key) }
+  if ($Cert) { $pkgArgs += @('--cert', $Cert) }
+  if ($NoSign) { $pkgArgs += '--nosign' }
+  go @pkgArgs
   if ($LASTEXITCODE) { throw 'FPK build failed' }
 } finally { Pop-Location }

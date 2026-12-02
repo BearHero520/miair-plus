@@ -3,7 +3,8 @@ import { reactive } from 'vue'
 
 // Initialize at entry, so the mobile bridge is registered before visiting a feature page.
 // Host readiness must never block rendering or standalone browser access.
-export const fnos = new TrimApp({ debug: false })
+export const FNOS_APP_NAME = 'com.bearhero.miair-plus'
+export const fnos = new TrimApp({ appName: FNOS_APP_NAME, debug: false })
 export const fnosHost = reactive({ connected: false, theme: '' as '' | 'dark' | 'light', language: '', systemVersion: '', appVersion: '', error: '' })
 
 export async function refreshFnosHost() {

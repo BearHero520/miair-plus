@@ -10,7 +10,7 @@
     "preview": "vite preview"
   },
   "dependencies": {
-    "@trimjs/web-app": "0.4.2",
+    "@trimjs/web-app": "0.7.0",
     "@vicons/ionicons5": "^0.13.0",
     "axios": "^1.20.0",
     "naive-ui": "^2.45.3",
