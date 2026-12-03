@@ -6,7 +6,7 @@ import (
 	"strings"
 )
 
-const GatewayPrefix = "/app/miair-plus"
+const GatewayPrefix = "/app/com-bearhero-miair-plus"
 
 type basePathKey struct{}
 

@@ -63,7 +63,7 @@ func (t rewriteTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 }
 
 func TestGatewayIdentityCannotBeSpoofedOnPort(t *testing.T) {
-	r := httptest.NewRequest("POST", "/app/miair-plus/api/v1/alarms/import-nas", nil)
+	r := httptest.NewRequest("POST", "/app/com-bearhero-miair-plus/api/v1/alarms/import-nas", nil)
 	r.Header.Set("X-Trim-Userid", "1000")
 	if _, err := gatewayUID(r); err == nil {
 		t.Fatal("trusted direct client identity")

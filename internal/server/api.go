@@ -26,7 +26,7 @@ import (
 	"unicode/utf8"
 )
 
-const Version = "2.1.1"
+const Version = "2.1.2"
 
 type API struct {
 	Store    *config.Store

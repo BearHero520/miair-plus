@@ -100,4 +100,4 @@ Windows 可用 `Copy-Item frontend/dist/* internal/web/dist -Recurse -Force` 替
 
 ## 手机飞牛 App 与远程访问
 
-2.0.2 正式版起，应用中心入口通过飞牛统一网关访问 `/app/miair-plus/`，复用系统域名与 HTTPS，局域网仍可直接访问 18310。移动端使用底部导航，账号、日志、关于位于“更多”。NAS 文件授权能力需要 fnOS 1.2.0401+、飞牛 App 1.34.0+。网关接入及 iOS 真机复测说明见 [手机端排查记录](docs/FNOS-MOBILE.md)。
+2.0.2 正式版起，应用中心入口通过飞牛统一网关访问 `/app/com-bearhero-miair-plus/`，复用系统域名与 HTTPS，局域网仍可直接访问 18310。移动端使用底部导航，账号、日志、关于位于“更多”。NAS 文件授权能力需要 fnOS 1.2.0401+、飞牛 App 1.34.0+。网关接入及 iOS 真机复测说明见 [手机端排查记录](docs/FNOS-MOBILE.md)。
