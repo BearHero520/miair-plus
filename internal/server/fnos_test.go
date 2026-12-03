@@ -27,7 +27,7 @@ func TestFnosACLAndToken(t *testing.T) {
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			t.Error(err)
 		}
-		if r.Method != "POST" || r.URL.Path != "/api/v1/trimapp" || body.Req != "trim.file.checkUserACL" || body.AppName != "miair-plus" || body.Data.UID != 1000 {
+		if r.Method != "POST" || r.URL.Path != "/api/v1/trimapp" || body.Req != "trim.file.checkUserACL" || body.AppName != "com.bearhero.miair-plus" || body.Data.UID != 1000 {
 			t.Error("incorrect platform request")
 		}
 		w.Write([]byte(response))
@@ -63,7 +63,7 @@ func (t rewriteTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 }
 
 func TestGatewayIdentityCannotBeSpoofedOnPort(t *testing.T) {
-	r := httptest.NewRequest("POST", "/app/miair-plus/api/v1/alarms/import-nas", nil)
+	r := httptest.NewRequest("POST", "/app/com-bearhero-miair-plus/api/v1/alarms/import-nas", nil)
 	r.Header.Set("X-Trim-Userid", "1000")
 	if _, err := gatewayUID(r); err == nil {
 		t.Fatal("trusted direct client identity")

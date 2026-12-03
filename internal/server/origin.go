@@ -29,7 +29,7 @@ func (a *API) allowedOrigin(r *http.Request) bool {
 	if r.Header.Get("X-Miair-Client") != "miair-plus" {
 		return false
 	}
-	path := strings.TrimPrefix(r.URL.Path, "/app/miair-plus")
+	path := strings.TrimPrefix(r.URL.Path, "/app/com-bearhero-miair-plus")
 	if path == "/api/v1/login/status" && r.Method == "GET" {
 		return true
 	}

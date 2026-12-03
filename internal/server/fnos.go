@@ -29,7 +29,7 @@ func fnosCall(ctx context.Context, client *http.Client, method string, data, out
 	body, err := json.Marshal(map[string]any{
 		"reqId":   strconv.FormatInt(time.Now().UnixMilli(), 10),
 		"req":     method,
-		"appName": "miair-plus",
+		"appName": "com.bearhero.miair-plus",
 		"data":    data,
 	})
 	if err != nil {
