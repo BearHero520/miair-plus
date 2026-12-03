@@ -1,5 +1,5 @@
 appname=com.bearhero.miair-plus
-version=2.1.0
+version=2.1.1
 display_name=MiAir Plus
 desc=小爱音箱 DLNA / AirPlay 音乐投送与自定义音乐闹钟。支持音乐上传、NAS 选曲、工作日与节假日规则，内置 FFmpeg，x86_64 / ARM64 通用。AirPlay 2 为预览功能。
 platform=all
@@ -14,4 +14,4 @@ checkport=true
 ctl_stop=true
 disable_authorization_path=false
 micro_app=true
-changelog=修复飞牛统一网关路径含点号导致页面 Not Found 的问题，默认管理端口调整为 18310，适配飞牛最新开放平台与 fnpack 1.3.3 签名打包规范。
+changelog=修复侧边栏左下角版本号硬编码与飞牛统一网关路径含点号导致页面 Not Found 的问题，默认管理端口调整为 18310，适配飞牛最新开放平台与 fnpack 1.3.3 签名打包规范。
