@@ -88,7 +88,7 @@ async function uploadMusic(event:Event){
 }
 function cancelNAS(){nasGeneration++;nasImportAbort?.abort();nasState='';nasBusy.value=false;if(nasWindow&&!nasWindow.closed)nasWindow.close();nasWindow=null}
 async function importNASResult(result:AppAuthResult){
- if(!nasState||result.state!==nasState||result.appName!=='com.bearhero.miair-plus'||result.method!=='pickUserFile')return
+ if(!nasState||result.state!==nasState||result.appName!=='miair-plus'||result.method!=='pickUserFile')return
  const generation=nasGeneration;nasImportAbort=new AbortController()
  nasState='';localStorage.removeItem('miair:nas-file-result')
  try{if(result.status==='cancel')return;if(result.status!=='success'||!result.path?.[0])throw Error('未获得 NAS 文件授权');const r=await http.post('/alarms/import-nas',{path:result.path[0]},{timeout:120000,signal:nasImportAbort.signal});if(generation!==nasGeneration)return;form.sound=r.data.sound;message.success('NAS 音乐已选取')}catch(e){if(generation===nasGeneration)saveError.value=reason(e)}finally{if(generation===nasGeneration){nasBusy.value=false;nasWindow=null}}
@@ -116,7 +116,7 @@ async function selectNAS(){
    const result=await sdk.pickUserFile({directory:false,multiple:false,title:'选择闹钟音乐',okText:'授权并使用',sidebarGroup:['myFiles','otherShare','favorites'],accept:['.mp3','.wav','.flac','.ogg','.aac']})
    if(nasState!==state)return
    if(result&&result.code!==0)throw Error(result.msg||'未获得 NAS 文件授权')
-   await importNASResult({appName:'com.bearhero.miair-plus',method:'pickUserFile',state,status:result?.data?.length?'success':'cancel',path:result?.data})
+   await importNASResult({appName:'miair-plus',method:'pickUserFile',state,status:result?.data?.length?'success':'cancel',path:result?.data})
   }catch(e){if(nasState===state){cancelNAS();saveError.value=reason(e)}}
   return
  }
@@ -124,7 +124,7 @@ async function selectNAS(){
  nasWindow=window.open('','miair-nas-picker','width=860,height=680')
  if(!nasWindow){cancelNAS();saveError.value='请允许弹出窗口，或使用上传音乐';return}
  try{
-  const auth=await sdk.buildAppAuthUrl('pickUserFile',{appName:'com.bearhero.miair-plus',directory:false,accept:['.mp3','.wav','.flac','.ogg','.aac'],sidebarGroup:['myFiles','otherShare','favorites'],redirectUri:location.origin+appURL('nas-file-callback'),state:nasState})
+  const auth=await sdk.buildAppAuthUrl('pickUserFile',{appName:'miair-plus',directory:false,accept:['.mp3','.wav','.flac','.ogg','.aac'],sidebarGroup:['myFiles','otherShare','favorites'],redirectUri:location.origin+appURL('nas-file-callback'),state:nasState})
   const url=new URL(auth);if(basePath==='/'){url.hostname=location.hostname;url.port=location.protocol==='https:'?'5001':'5000'}
   nasWindow.location.href=url.href
  }catch(e){cancelNAS();saveError.value=reason(e)}

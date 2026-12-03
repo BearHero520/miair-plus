@@ -6,7 +6,7 @@ import {storage as localStorage} from '@/utils/storage'
 const text=ref('正在返回所选文件…')
 onMounted(()=>{
  const result=fnos.parseAppAuthCallback(location.href)
- if(result.appName!=='com.bearhero.miair-plus'||result.method!=='pickUserFile'||!result.state){text.value='授权结果无效，请重新选择';return}
+ if(result.appName!=='miair-plus'||result.method!=='pickUserFile'||!result.state){text.value='授权结果无效，请重新选择';return}
  const data={type:'miair:nas-file',result}
  window.opener?.postMessage(data,location.origin)
  // Same-origin fallback for mobile browsers without window.opener.

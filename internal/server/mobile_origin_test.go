@@ -26,7 +26,7 @@ func TestMobileGatewayOrigin(t *testing.T) {
 			{"spoofed-direct", "settings", "GET", token, "miair-plus", "", false, 403},
 		} {
 			t.Run(origin+tc.name, func(t *testing.T) {
-				r := httptest.NewRequest(tc.method, "/app/com-bearhero-miair-plus/api/v1/"+tc.path, strings.NewReader(`{"username":"admin","password":"test-password-123"}`))
+				r := httptest.NewRequest(tc.method, "/app/miair-plus/api/v1/"+tc.path, strings.NewReader(`{"username":"admin","password":"test-password-123"}`))
 				r.Host = "127.0.0.1"
 				r.Header.Set("Origin", origin)
 				r.Header.Set("X-Trim-Userid", "1000")
@@ -53,7 +53,7 @@ func TestMobileGatewayOrigin(t *testing.T) {
 		a.GatewayHandler().ServeHTTP(w, r)
 	}))
 	defer srv.Close()
-	conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http")+"/app/com-bearhero-miair-plus/api/v1/ws?miair_token="+token, http.Header{"Origin": []string{"null"}})
+	conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http")+"/app/miair-plus/api/v1/ws?miair_token="+token, http.Header{"Origin": []string{"null"}})
 	if err != nil {
 		t.Fatal(err)
 	}

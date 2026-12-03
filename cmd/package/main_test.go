@@ -100,7 +100,7 @@ func TestFnpackBuildArgsAndPlatforms(t *testing.T) {
 	}
 	dir := t.TempDir()
 	manifest := filepath.Join(dir, "manifest")
-	if err := os.WriteFile(manifest, []byte("appname=com.bearhero.miair-plus\r\nversion=2.0.9\r\nplatform=all\r\n"), 0644); err != nil {
+	if err := os.WriteFile(manifest, []byte("appname=miair-plus\r\nversion=2.0.9\r\nplatform=all\r\n"), 0644); err != nil {
 		t.Fatal(err)
 	}
 	v, err := readManifestVersion(manifest)
