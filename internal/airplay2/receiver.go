@@ -70,7 +70,7 @@ func interfaceName(host string) (string, error) {
 
 // strconv.Quote produces libconfig-compatible strings for validated UTF-8 names.
 func configuration(name, iface string, port, metadataPort int) string {
-	return fmt.Sprintf(`general = { name = %s; interface = %s; port = %d; service_type = "airplay2"; output_backend = "stdout"; };
+	return fmt.Sprintf(`general = { name = %s; interface = %s; port = %d; service_type = "airplay2"; output_backend = "stdout"; nqptp_shared_memory_interface_name = "/nqptp"; };
 stdout = { output_rate = 44100; output_format = "S16_BE"; output_channels = 2; };
 metadata = { enabled = "yes"; include_cover_art = "no"; socket_address = "127.0.0.1"; socket_port = %d; socket_msglength = 4096; };
 sessioncontrol = { active_state_timeout = 10.0; };

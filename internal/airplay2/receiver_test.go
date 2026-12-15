@@ -24,7 +24,7 @@ func (*testTarget) Metadata(string, string)                              {}
 
 func TestConfigurationEscapesNames(t *testing.T) {
 	s := configuration("客厅\"; port=9; //", "eth0", 17001, 12345)
-	if !strings.Contains(s, `name = "客厅\"; port=9; //";`) || !strings.Contains(s, "socket_port = 12345") || !strings.Contains(s, "port = 17001;") {
+	if !strings.Contains(s, `name = "客厅\"; port=9; //";`) || !strings.Contains(s, "socket_port = 12345") || !strings.Contains(s, "port = 17001;") || !strings.Contains(s, `nqptp_shared_memory_interface_name = "/nqptp";`) {
 		t.Fatal(s)
 	}
 }
@@ -97,6 +97,20 @@ func TestNativeReceiver(t *testing.T) {
 	if dir == "" {
 		t.Skip("native runtime integration is opt-in")
 	}
+	spsVersion, err := exec.Command(filepath.Join(dir, "bin/shairport-sync"), "-V").CombinedOutput()
+	if err != nil {
+		t.Fatalf("shairport-sync -V: %v: %s", err, spsVersion)
+	}
+	if !strings.Contains(string(spsVersion), "-AirPlay2-smi11-") || !strings.Contains(string(spsVersion), "-mrp-") {
+		t.Fatalf("shairport-sync missing AirPlay 2 smi11 or MRP relay: %s", spsVersion)
+	}
+	nqptpVersion, err := exec.Command(filepath.Join(dir, "bin/nqptp"), "-V").CombinedOutput()
+	if err != nil {
+		t.Fatalf("nqptp -V: %v: %s", err, nqptpVersion)
+	}
+	if !strings.Contains(string(nqptpVersion), "smi11") {
+		t.Fatalf("nqptp missing smi11: %s", nqptpVersion)
+	}
 	// Prove custom ports work even when the default is already occupied.
 	defaultPort, e := net.Listen("tcp4", "0.0.0.0:7000")
 	if e != nil {
@@ -142,13 +156,34 @@ func TestNativeReceiver(t *testing.T) {
 		t.Fatalf("Bonjour browse: %v: %s", err, advertised)
 	}
 	found := false
+	hasUpperPSI := false
 	for _, line := range strings.Split(string(advertised), "\n") {
-		fields := strings.Split(line, ";")
-		if len(fields) >= 9 && fields[0] == "=" && fields[7] == host && fields[8] == "17001" {
+		fields := strings.SplitN(line, ";", 10)
+		if len(fields) >= 10 && fields[0] == "=" && fields[7] == host && fields[8] == "17001" {
 			found = true
+			if psi := extractTXTValue(fields[9], "psi"); len(psi) == 36 && psi == strings.ToUpper(psi) && strings.Count(psi, "-") == 4 {
+				hasUpperPSI = true
+			}
 		}
 	}
 	if !found {
 		t.Fatalf("custom AirPlay 2 port not advertised: %s", advertised)
 	}
+	if !hasUpperPSI {
+		t.Fatalf("expected uppercase psi UUID in _airplay._tcp TXT record for Apple Home support: %s", advertised)
+	}
+}
+
+func extractTXTValue(txt, key string) string {
+	prefix := `"` + key + `=`
+	i := strings.Index(txt, prefix)
+	if i < 0 {
+		return ""
+	}
+	rest := txt[i+len(prefix):]
+	end := strings.IndexByte(rest, '"')
+	if end < 0 {
+		return ""
+	}
+	return rest[:end]
 }

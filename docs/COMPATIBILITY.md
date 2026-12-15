@@ -9,7 +9,7 @@
 - 代理：Range 转发、HEAD 降级、过期签名、目标地址限制、音频环形缓冲容量。
 - RAOP：公开密钥挑战响应、SDP 与 RTP 异常输入、序号回绕、乱序重排与丢包恢复、NTP 时间。
 - FFmpeg 集成：生成 ALAC 样本，将压缩包经过 Go 构造的 fragmented MP4 再解码，验证有效音频输出。
-- AirPlay 2：在 amd64 / arm64 Debian 构建环境中，以普通用户验证真实 NQPTP、Shairport Sync 的启动、中文名称配置、RTSP 响应与退出清理；2.0.8 已增加默认 TCP 7000 被占用时，自定义 TCP 17001 的 RTSP 响应及 Bonjour 广播端口验证，两个架构均通过。PCM 管道和会话结束有独立测试。尚无 Apple 发送端到小爱音箱的实机结果。
+- AirPlay 2：在 amd64 / arm64 Debian 构建环境中，以普通用户验证真实 NQPTP（`1.2.9` / `smi11`）、Shairport Sync（`5.8.3-dev` / `--with-mrp-relay`）的启动、中文名称配置、RTSP 响应、默认 TCP 7000 被占用时自定义 TCP 17001 的 Bonjour 广播、Apple Home 大写 `psi` UUID TXT 记录与退出清理。PCM 管道和会话结束有独立测试。尚无 Apple 发送端到小爱音箱及苹果「家庭」App 面板封面/控制的实机验收结果。
 - CI：Linux `go vet`、`go test -race`、前端类型检查与打包、amd64 / arm64 编译。
 
 ## 必须真机验证

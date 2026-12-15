@@ -1,5 +1,5 @@
 appname=com.bearhero.miair-plus
-version=2.1.2
+version=2.1.3
 display_name=MiAir Plus
 desc=小爱音箱 DLNA / AirPlay 音乐投送与自定义音乐闹钟。支持音乐上传、NAS 选曲、工作日与节假日规则，内置 FFmpeg，x86_64 / ARM64 通用。AirPlay 2 为预览功能。
 platform=all
@@ -14,4 +14,4 @@ checkport=true
 ctl_stop=true
 disable_authorization_path=false
 micro_app=true
-changelog=修复飞牛统一网关前缀规则（使用 /app/com-bearhero-miair-plus），修复侧边栏版本号显示，默认管理端口为 18310，适配飞牛最新开放平台与 fnpack 1.3.3 签名规范。
+changelog=升级内置 AirPlay 2 原生组件至 Shairport Sync 5.8.3-dev（启用 --with-mrp-relay，支持苹果「家庭」App 扬声器面板封面与播放控制）与 NQPTP 1.2.9；全新总览页播放舞台横幅、状态胶囊行与音箱网格布局。

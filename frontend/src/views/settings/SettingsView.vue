@@ -12,7 +12,7 @@
      <n-text depth="3">默认 7000；如被占用可改为 7001 等空闲端口。请确保防火墙允许该 TCP 端口，保存后重新连接 AirPlay。</n-text>
      <n-form-item label="AirPlay 2 目标音箱"><n-select v-model:value="form.airplay2_target" :options="speakerOptions"/></n-form-item>
      <n-alert :type="form.airplay2_error ? 'warning' : form.airplay2_running ? 'success' : 'info'">{{ form.airplay2_error || (form.airplay2_running ? '原生接收组件已就绪，等待手机投送' : '保存后在后台启动接收组件') }}</n-alert>
-     <n-text depth="3">一个 AirPlay 2 入口对应所选音箱，其余音箱保留传统 AirPlay。所有音箱的 DLNA 独立可用。切换目标、名称或端口会重建 AirPlay 2 连接；不支持屏幕镜像，跨小米音箱的同步多房间播放不作保证。</n-text>
+     <n-text depth="3">一个 AirPlay 2 入口对应所选音箱，其余音箱保留传统 AirPlay。所有音箱的 DLNA 独立可用。切换目标、名称或端口会重建 AirPlay 2 连接；不支持屏幕镜像，跨小米音箱的同步多房间播放不作保证。已启用 Apple Home 封面与播放控制（MRP 中继）：若音箱此前已添加到苹果「家庭」App，升级后请先移除再重新添加，并将家庭中的“扬声器与电视”设为“同一网络上的任何人”。</n-text>
     </template>
     <n-text v-else depth="3">传统 AirPlay 支持 RAOP / ALAC、L16 音频。启用 AirPlay 2 可使用安装包内的 Shairport Sync 接收组件。</n-text>
    </template>

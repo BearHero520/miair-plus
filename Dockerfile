@@ -17,24 +17,18 @@ ARG TARGETOS
 ARG TARGETARCH
 RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -o /out/miair-plus ./cmd/miair-plus
 
-# Reuse the verified, custom-port-patched native runtime from the public FPK.
-# Corresponding sources are attached to the same v2.0.9 release (see docs/DOCKER.md).
-FROM --platform=$BUILDPLATFORM debian:bookworm-slim AS audio
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl && rm -rf /var/lib/apt/lists/*
-ARG TARGETARCH
-WORKDIR /tmp/package
-RUN curl -fL --retry 3 -o package.fpk https://github.com/BearHero520/miair-plus/releases/download/v2.0.9/miair-plus-2.0.9-all.fpk \
-    && echo '79553792c72544d0b15740f4de182a6b860ceb0193a0a19a4a123260376e4017  package.fpk' | sha256sum -c - \
-    && tar -xf package.fpk app.tgz \
-    && tar -xzf app.tgz "runtime/$TARGETARCH" \
-    && mv "runtime/$TARGETARCH" /audio \
-    && test -x /audio/bin/ffmpeg && test -x /audio/bin/shairport-sync && test -x /audio/bin/nqptp
+# Build the verified native audio runtime (FFmpeg n8.1, Shairport Sync 5.8.3-dev
+# with --with-mrp-relay for Apple Home artwork/controls, and NQPTP 1.2.9).
+FROM debian:bookworm AS audio
+COPY scripts/build-airplay2.sh /workspace/scripts/build-airplay2.sh
+RUN MIAIR_SKIP_SOURCES=1 bash /workspace/scripts/build-airplay2.sh \
+    && test -x /out/bin/ffmpeg && test -x /out/bin/shairport-sync && test -x /out/bin/nqptp
 
 FROM debian:bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates tzdata dbus avahi-daemon avahi-utils curl tini \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=backend /out/miair-plus /usr/local/bin/miair-plus
-COPY --from=audio /audio/ /opt/miair-audio/
+COPY --from=audio /out/ /opt/miair-audio/
 COPY LICENSE UPSTREAM.md /usr/share/doc/miair-plus/
 COPY --chmod=755 packaging/docker/entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 COPY packaging/docker/avahi-daemon.conf /etc/avahi/avahi-daemon.conf

@@ -11,19 +11,34 @@ import (
 	"strings"
 )
 
+const (
+	expectedShairportSyncCommit = "ae361563cc0b67bd123899e6a12f13eaa5ce00b0"
+	expectedNQPTPCommit         = "ab8fb67483411640fd7f1e193889482f2421c37c"
+)
+
 func verifyRuntime(dir, arch string) error {
 	b, err := os.ReadFile(filepath.Join(dir, "SHA256SUMS"))
 	if err != nil {
 		return err
 	}
-	// Do not package the old native runtime that silently ignores custom ports.
-	patch, err := os.ReadFile(filepath.Join(dir, "licenses", "shairport-sync-custom-port.patch"))
+	// Do not package stale native runtimes built without Shairport Sync 5.8.3-dev (--with-mrp-relay) and NQPTP 1.2.9 (smi11).
+	spsCommit, err := os.ReadFile(filepath.Join(dir, "licenses", "shairport-sync.commit"))
 	if err != nil {
-		return fmt.Errorf("native runtime needs the custom-port fix: %w", err)
+		return fmt.Errorf("native runtime missing shairport-sync commit metadata: %w", err)
 	}
-	expected, err := os.ReadFile(filepath.Join("scripts", "patches", "shairport-sync-custom-port.patch"))
-	if err != nil || string(patch) != string(expected) {
-		return fmt.Errorf("native custom-port patch does not match this build")
+	if strings.TrimSpace(string(spsCommit)) != expectedShairportSyncCommit {
+		return fmt.Errorf("native runtime shairport-sync commit %q does not match expected %s", strings.TrimSpace(string(spsCommit)), expectedShairportSyncCommit)
+	}
+	nqptpCommit, err := os.ReadFile(filepath.Join(dir, "licenses", "nqptp.commit"))
+	if err != nil {
+		return fmt.Errorf("native runtime missing nqptp commit metadata: %w", err)
+	}
+	if strings.TrimSpace(string(nqptpCommit)) != expectedNQPTPCommit {
+		return fmt.Errorf("native runtime nqptp commit %q does not match expected %s", strings.TrimSpace(string(nqptpCommit)), expectedNQPTPCommit)
+	}
+	buildScript, err := os.ReadFile(filepath.Join(dir, "licenses", "build-airplay2.sh"))
+	if err != nil || !strings.Contains(string(buildScript), "--with-mrp-relay") {
+		return fmt.Errorf("native runtime must be built with --with-mrp-relay")
 	}
 	checked := map[string]bool{}
 	scan := bufio.NewScanner(strings.NewReader(string(b)))

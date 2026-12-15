@@ -11,3 +11,4 @@ internal/web/dist/**
 frontend/node_modules/**
 frontend/dist/**
 !packaging/docker/**
+!scripts/build-airplay2.sh

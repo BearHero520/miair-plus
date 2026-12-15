@@ -115,3 +115,34 @@ func TestFnpackBuildArgsAndPlatforms(t *testing.T) {
 		t.Fatalf("manifest platform update failed: %q", string(raw))
 	}
 }
+
+func TestVerifyRuntimeRejectsStaleBuild(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "licenses"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "SHA256SUMS"), nil, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "licenses", "shairport-sync.commit"), []byte("9229697db2fc30587510a428ae095b84da8b73bf\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "licenses", "nqptp.commit"), []byte(expectedNQPTPCommit+"\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "licenses", "build-airplay2.sh"), []byte("./configure --with-airplay-2 --with-mrp-relay\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := verifyRuntime(dir, "amd64"); err == nil || !strings.Contains(err.Error(), "shairport-sync commit") {
+		t.Fatalf("expected stale shairport-sync commit error, got: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "licenses", "shairport-sync.commit"), []byte(expectedShairportSyncCommit+"\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "licenses", "build-airplay2.sh"), []byte("./configure --with-airplay-2\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := verifyRuntime(dir, "amd64"); err == nil || !strings.Contains(err.Error(), "--with-mrp-relay") {
+		t.Fatalf("expected missing --with-mrp-relay error, got: %v", err)
+	}
+}

@@ -2,9 +2,15 @@
 # Runs only in a disposable Debian 12 build container, never on the NAS.
 set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
+SHAIRPORT_SYNC_COMMIT="ae361563cc0b67bd123899e6a12f13eaa5ce00b0"
+NQPTP_TAG="1.2.9"
+SKIP_SOURCES="${MIAIR_SKIP_SOURCES:-0}"
 apt-get update
 apt-get install -y --no-install-recommends build-essential git ca-certificates autoconf automake libtool pkg-config nasm curl xz-utils libpopt-dev libconfig-dev libavahi-client-dev libssl-dev libsoxr-dev libplist-dev libsodium-dev uuid-dev libgcrypt20-dev xxd libplist-utils libmp3lame-dev libcap2-bin
-mkdir -p /build /out/bin /out/lib /out/licenses /out/sources
+mkdir -p /build /out/bin /out/lib /out/licenses
+if [[ "$SKIP_SOURCES" != "1" ]]; then
+  mkdir -p /out/sources
+fi
 cd /build
 git clone --depth 1 --branch n8.1 https://github.com/FFmpeg/FFmpeg.git ffmpeg
 cd ffmpeg
@@ -12,33 +18,40 @@ cd ffmpeg
 make -j"$(nproc)"
 make install
 git rev-parse HEAD > /out/licenses/ffmpeg.commit
-git archive --format=tar HEAD | xz -T0 > /out/sources/ffmpeg-source.tar.xz
+if [[ "$SKIP_SOURCES" != "1" ]]; then
+  git archive --format=tar HEAD | xz -T0 > /out/sources/ffmpeg-source.tar.xz
+fi
 cp COPYING.GPLv3 /out/licenses/FFmpeg-COPYING
 export PKG_CONFIG_PATH=/opt/miair-audio/lib/pkgconfig
 export LD_LIBRARY_PATH=/opt/miair-audio/lib
 cd /build
-git clone --depth 1 --branch 5.5.1 https://github.com/mikebrady/shairport-sync.git
+# Pinned development commit (5.8.3-dev-14+) includes:
+# - Apple Home speaker panel artwork & controls (5.8.3-dev-5-g55cd3832, --with-mrp-relay)
+# - Native custom AirPlay 2 RTSP port support
+git clone --branch development --single-branch https://github.com/mikebrady/shairport-sync.git
 cd shairport-sync
-# 5.5.1 overwrites an explicitly configured RTSP port during startup.
-git apply /workspace/scripts/patches/shairport-sync-custom-port.patch
-cp /workspace/scripts/patches/shairport-sync-custom-port.patch /out/licenses/
-cp /workspace/scripts/patches/shairport-sync-custom-port.patch /out/sources/
+git checkout --detach "$SHAIRPORT_SYNC_COMMIT"
 autoreconf -fi
-./configure --prefix=/opt/miair-airplay2 --sysconfdir=/etc --with-stdout --with-avahi --with-ssl=openssl --with-airplay-2 --with-soxr --with-metadata --with-metadata-multicast
+./configure --prefix=/opt/miair-airplay2 --sysconfdir=/etc --with-stdout --with-avahi --with-ssl=openssl --with-airplay-2 --with-mrp-relay --with-soxr --with-metadata --with-metadata-multicast
 make -j"$(nproc)"
 cp shairport-sync /out/bin/shairport-sync.real
 git rev-parse HEAD > /out/licenses/shairport-sync.commit
-git archive --format=tar HEAD | xz -T0 > /out/sources/shairport-sync-source.tar.xz
+if [[ "$SKIP_SOURCES" != "1" ]]; then
+  git archive --format=tar HEAD | xz -T0 > /out/sources/shairport-sync-source.tar.xz
+fi
 cp COPYING /out/licenses/Shairport-Sync-COPYING
 cd /build
-git clone --depth 1 --branch 1.2.8 https://github.com/mikebrady/nqptp.git
+# NQPTP 1.2.9 provides smi11 required by Shairport Sync 5.8.3-dev.
+git clone --depth 1 --branch "$NQPTP_TAG" https://github.com/mikebrady/nqptp.git
 cd nqptp
 autoreconf -fi
 ./configure --prefix=/opt/miair-airplay2
 make -j"$(nproc)"
 cp nqptp /out/bin/nqptp
 git rev-parse HEAD > /out/licenses/nqptp.commit
-git archive --format=tar HEAD | xz -T0 > /out/sources/nqptp-source.tar.xz
+if [[ "$SKIP_SOURCES" != "1" ]]; then
+  git archive --format=tar HEAD | xz -T0 > /out/sources/nqptp-source.tar.xz
+fi
 cp COPYING /out/licenses/NQPTP-COPYING
 cp /opt/miair-audio/bin/ffmpeg /out/bin/ffmpeg.real
 cp /opt/miair-audio/bin/ffprobe /out/bin/ffprobe.real
@@ -55,14 +68,16 @@ while IFS= read -r lib; do
   fi
 done < /build/libraries
 sort -u -o /out/licenses/debian-source-versions.txt /out/licenses/debian-source-versions.txt
-cat > /etc/apt/sources.list.d/miair-sources.list <<'EOF'
+if [[ "$SKIP_SOURCES" != "1" ]]; then
+  cat > /etc/apt/sources.list.d/miair-sources.list <<'EOF'
 deb-src [signed-by=/usr/share/keyrings/debian-archive-keyring.gpg] http://deb.debian.org/debian bookworm main
 deb-src [signed-by=/usr/share/keyrings/debian-archive-keyring.gpg] http://deb.debian.org/debian bookworm-updates main
 deb-src [signed-by=/usr/share/keyrings/debian-archive-keyring.gpg] http://security.debian.org/debian-security bookworm-security main
 EOF
-apt-get update
-cd /out/sources
-while IFS= read -r source; do apt-get source --download-only "$source"; done < /out/licenses/debian-source-versions.txt
+  apt-get update
+  cd /out/sources
+  while IFS= read -r source; do apt-get source --download-only "$source"; done < /out/licenses/debian-source-versions.txt
+fi
 for program in ffmpeg ffprobe shairport-sync; do
   cat > "/out/bin/$program" <<'EOF'
 #!/bin/sh
@@ -75,8 +90,13 @@ done
 chmod 755 /out/bin/*
 strip --strip-unneeded /out/bin/*.real /out/bin/nqptp /out/lib/*.so.*
 /out/bin/ffmpeg -version
-/out/bin/shairport-sync -V
-/out/bin/nqptp -V
+sps_version=$(/out/bin/shairport-sync -V)
+echo "$sps_version"
+echo "$sps_version" | grep -q -- '-AirPlay2-smi11-'
+echo "$sps_version" | grep -q -- '-mrp-'
+nqptp_version=$(/out/bin/nqptp -V)
+echo "$nqptp_version"
+echo "$nqptp_version" | grep -q -- 'smi11'
 cp /workspace/scripts/build-airplay2.sh /out/licenses/build-airplay2.sh
 cd /out
 find bin lib licenses -type f -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS
