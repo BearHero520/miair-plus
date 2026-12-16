@@ -13,6 +13,7 @@
    <a class="about-row about-link" href="https://github.com/BearHero520/miair-plus/issues" target="_blank" rel="noopener noreferrer"><span>问题反馈</span><strong>提交问题或建议 ↗</strong></a>
    <a class="about-row about-link" href="https://github.com/BearHero520/miair-plus/releases" target="_blank" rel="noopener noreferrer"><span>版本发布</span><strong>查看更新 ↗</strong></a>
    <a class="about-row about-link" href="https://github.com/BearHero520/FnDepot" target="_blank" rel="noopener noreferrer"><span>飞牛应用源</span><strong>BearHero 应用源 ↗</strong></a>
+   <div class="about-row"><span>交流 QQ 群</span><strong>1138090173</strong></div>
   </section>
   <section class="glass about-details" aria-label="飞牛环境">
    <div class="about-row"><span>飞牛环境</span><strong>{{fnos.isStandaloneWeb?'独立浏览器':fnos.isWeb?'飞牛网页桌面':'飞牛手机 App'}}</strong></div>
