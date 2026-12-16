@@ -42,6 +42,7 @@ const router = createRouter({
           meta: { title: '小米账号' },
         },
         {path:'alarms',name:'alarms',component:()=>import('@/views/alarms/AlarmsView.vue'),meta:{title:'闹钟'}},
+        {path:'ai',name:'ai',component:()=>import('@/views/ai/AiAssistantView.vue'),meta:{title:'AI 问答'}},
         {path:'about',name:'about',component:()=>import('@/views/about/AboutView.vue'),meta:{title:'关于'}},
         { path: 'playback', redirect: { name: 'dashboard' } },
         {

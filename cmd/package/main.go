@@ -253,6 +253,62 @@ func repack(input, output string) error {
 	}
 	return os.WriteFile(output, b, 0644)
 }
+func normalizeSignedOuterModes(input, output string) error {
+	b, err := os.ReadFile(input)
+	if err != nil {
+		return err
+	}
+	b, err = normalizeSignedOuterModesBytes(b)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(output, b, 0644)
+}
+func normalizeSignedOuterModesBytes(input []byte) ([]byte, error) {
+	gz, err := gzip.NewReader(bytes.NewReader(input))
+	if err != nil {
+		return nil, err
+	}
+	defer gz.Close()
+	tr := tar.NewReader(gz)
+	var out bytes.Buffer
+	zw := gzip.NewWriter(&out)
+	tw := tar.NewWriter(zw)
+	for {
+		h, err := tr.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return nil, err
+		}
+		b, err := io.ReadAll(tr)
+		if err != nil {
+			return nil, err
+		}
+		name := strings.TrimPrefix(h.Name, "./")
+		hdr := *h
+		if hdr.Typeflag == tar.TypeDir || strings.HasPrefix(name, "cmd/") {
+			hdr.Mode = 0755
+		} else {
+			hdr.Mode = 0644
+		}
+		hdr.Size = int64(len(b))
+		if err = tw.WriteHeader(&hdr); err != nil {
+			return nil, err
+		}
+		if _, err = tw.Write(b); err != nil {
+			return nil, err
+		}
+	}
+	if err = tw.Close(); err != nil {
+		return nil, err
+	}
+	if err = zw.Close(); err != nil {
+		return nil, err
+	}
+	return out.Bytes(), nil
+}
 func normalizeTar(input []byte, app bool) ([]byte, error) {
 	gz, err := gzip.NewReader(bytes.NewReader(input))
 	if err != nil {
@@ -423,6 +479,11 @@ func build(opts buildOptions) error {
 		target := filepath.Join(out, name)
 		if opts.nosign {
 			if err = repack(matches[0], target); err != nil {
+				return err
+			}
+		} else if runtime.GOOS == "windows" {
+			// Fix outer Unix execute bits on cmd/* without altering any signed file bytes.
+			if err = normalizeSignedOuterModes(matches[0], target); err != nil {
 				return err
 			}
 		} else {

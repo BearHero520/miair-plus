@@ -30,6 +30,7 @@ type Target interface {
 type Server struct {
 	mu                 sync.Mutex
 	host, name, ffmpeg string
+	speakerDID         string
 	mac                []byte
 	listener           net.Listener
 	service            *zeroconf.Server
@@ -37,9 +38,18 @@ type Server struct {
 	cancel             context.CancelFunc
 	target             Target
 	publish            func(*media.Live) (string, func())
+	process            func() media.AudioProcess
+	analyzer           *media.Analyzer
 	active             *session
 	wg                 sync.WaitGroup
 	announce           bool
+}
+
+func (s *Server) SetAudioHooks(process func() media.AudioProcess, analyzer *media.Analyzer) {
+	s.mu.Lock()
+	s.process = process
+	s.analyzer = analyzer
+	s.mu.Unlock()
 }
 
 func Start(ctx context.Context, host, name, id, ffmpeg string, target Target, publish func(*media.Live) (string, func()), announce bool) (*Server, error) {
@@ -54,7 +64,7 @@ func Start(ctx context.Context, host, name, id, ffmpeg string, target Target, pu
 	hash := sha256.Sum256([]byte(id))
 	mac := append([]byte(nil), hash[:6]...)
 	mac[0] = (mac[0] | 2) & 0xfe
-	s := &Server{host: host, name: name, ffmpeg: ffmpeg, mac: mac, listener: listener, ctx: ctx, cancel: cancel, target: target, publish: publish, announce: announce}
+	s := &Server{host: host, name: name, ffmpeg: ffmpeg, speakerDID: id, mac: mac, listener: listener, ctx: ctx, cancel: cancel, target: target, publish: publish, announce: announce}
 	if announce {
 		if err = s.advertise(name); err != nil {
 			listener.Close()
@@ -329,7 +339,19 @@ func (ss *session) handle(method string, h textproto.MIMEHeader, body []byte) (i
 		ss.server.mu.Unlock()
 		ss.live = media.NewLive(2<<20, "audio/mpeg")
 		ss.stream, ss.unpublish = ss.server.publish(ss.live)
-		decoder, err := NewDecoder(ss.ctx, ss.server.ffmpeg, ss.sdp, ss.live)
+		ss.server.mu.Lock()
+		procFn, analyzer, speakerDID := ss.server.process, ss.server.analyzer, ss.server.speakerDID
+		ss.server.mu.Unlock()
+		var proc media.AudioProcess
+		if procFn != nil {
+			proc = procFn()
+		}
+		decoder, err := NewDecoderWithOptions(ss.ctx, ss.server.ffmpeg, ss.sdp, ss.live, DecoderOptions{
+			Process:    proc,
+			Analyzer:   analyzer,
+			SpeakerDID: speakerDID,
+			Source:     "airplay",
+		})
 		if err != nil {
 			return 500, result, nil
 		}

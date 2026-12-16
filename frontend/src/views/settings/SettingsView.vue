@@ -21,8 +21,11 @@
    <n-form-item label="收到音频地址后自动播放"><n-switch v-model:value="form.auto_play_on_set_uri"/></n-form-item>
    <n-form-item label="发现服务失败后自动重试"><n-switch v-model:value="form.auto_restart"/></n-form-item>
    <n-form-item label="初始音量"><n-input-number v-model:value="form.default_volume" :min="0" :max="100"/></n-form-item>
+   <n-form-item label="AirPlay 音频均衡器（EQ 预设）"><n-select v-model:value="form.audio_eq_preset" :options="eqOptions"/></n-form-item>
+   <n-form-item label="动态响度平衡（FFmpeg 音频处理）"><n-switch v-model:value="form.audio_loudness"/></n-form-item>
+   <n-form-item label="AirPlay 转码码率"><GlassSegmented v-model="form.audio_bitrate" :options="bitrateOptions" aria-label="AirPlay 转码码率"/></n-form-item>
    <n-form-item label="小米播放接口 audioID"><n-input v-model:value="form.default_audio_id"/></n-form-item>
-   <n-form-item label="外观"><n-radio-group v-model:value="app.theme"><n-radio-button value="auto">跟随系统</n-radio-button><n-radio-button value="light">浅色</n-radio-button><n-radio-button value="dark">深色</n-radio-button></n-radio-group></n-form-item>
+   <n-form-item label="外观"><GlassSegmented v-model="app.theme" :options="themeOptions" aria-label="外观"/></n-form-item>
    <n-space><n-button type="primary" :loading="saving" @click="save">保存设置</n-button><n-button :loading="loading" @click="load">重新读取</n-button></n-space>
   </n-space></n-form></n-spin></n-card>
 
@@ -32,14 +35,18 @@
 </template>
 <script setup lang="ts">
 import {computed,onMounted,onUnmounted,reactive,ref} from 'vue'
-import {NSpace,NCard,NSpin,NForm,NFormItem,NInput,NInputNumber,NSwitch,NSelect,NButton,NText,NAlert,NRadioGroup,NRadioButton,NTag,NCollapse,NCollapseItem,useMessage} from 'naive-ui'
+import {NSpace,NCard,NSpin,NForm,NFormItem,NInput,NInputNumber,NSwitch,NSelect,NButton,NText,NAlert,NTag,NCollapse,NCollapseItem,useMessage} from 'naive-ui'
 import {fetchSettings,saveSettings} from '@/api/system'
+import GlassSegmented, { type SegmentedOption } from '@/components/GlassSegmented.vue'
 import UpdateCard from '@/components/UpdateCard.vue'
 import ConfigBackupCard from '@/components/ConfigBackupCard.vue'
 import {useUpdateStore} from '@/stores/updates'
 import {useAppStore} from '@/stores/app'
 const app=useAppStore(),message=useMessage(),loading=ref(false),saving=ref(false),loaded=ref(false)
-const form=reactive({hostname:'',dlna_port:8311,airplay_enabled:true,airplay2_enabled:false,airplay2_port:7000,airplay2_target:'',airplay2_running:false,airplay2_error:'',speakers:{} as Record<string,{enabled:boolean;name:string;dlna_name:string}>,ffmpeg_path:'',ffmpeg_available:false,ffmpeg_source:'missing',ffmpeg_resolved:'',auto_play_on_set_uri:true,auto_restart:true,default_volume:40,default_audio_id:'',version:'',engine_version:''})
+const eqOptions=[{label:'原声直通（Flat）',value:'flat'},{label:'低音增强（Bass）',value:'bass'},{label:'人声清晰（Vocal）',value:'vocal'},{label:'明亮解析（Bright）',value:'bright'},{label:'夜间均衡（Night）',value:'night'}]
+const bitrateOptions:SegmentedOption[]=[{label:'192 kbps',value:192},{label:'256 kbps',value:256},{label:'320 kbps',value:320}]
+const themeOptions:SegmentedOption[]=[{label:'跟随系统',value:'auto',icon:'auto'},{label:'浅色',value:'light',icon:'light'},{label:'深色',value:'dark',icon:'dark'}]
+const form=reactive({hostname:'',dlna_port:8311,airplay_enabled:true,airplay2_enabled:false,airplay2_port:7000,airplay2_target:'',airplay2_running:false,airplay2_error:'',speakers:{} as Record<string,{enabled:boolean;name:string;dlna_name:string}>,ffmpeg_path:'',ffmpeg_available:false,ffmpeg_source:'missing',ffmpeg_resolved:'',auto_play_on_set_uri:true,auto_restart:true,default_volume:40,default_audio_id:'',audio_eq_preset:'flat',audio_loudness:false,audio_bitrate:192,version:'',engine_version:''})
 const speakerOptions=computed(()=>[{label:'自动选择第一台已启用音箱',value:''},...Object.entries(form.speakers).filter(([,s])=>s.enabled).map(([did,s])=>({label:s.dlna_name||s.name,value:did}))])
 async function load(){loading.value=true;try{Object.assign(form,await fetchSettings());loaded.value=true}catch(e:any){message.error(e.response?.data?.detail||'读取失败')}finally{loading.value=false}}
 async function save(){if(!Number.isInteger(form.airplay2_port)||form.airplay2_port<1024||form.airplay2_port>65535){message.error("AirPlay 2 端口范围为 1024–65535");return} saving.value=true;try{const {speakers,...patch}=form;delete (patch as Record<string,unknown>).auto_check_update;await saveSettings(patch);message.success('已保存，后台正在应用设置')}catch(e:any){message.error(e.response?.data?.detail||'保存失败')}finally{saving.value=false}}

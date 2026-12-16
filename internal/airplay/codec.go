@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+
+	"github.com/BearHero520/miair-plus/internal/media"
 )
 
 // SDP describes the classic RAOP audio stream. FairPlay and AirPlay 2 are
@@ -136,21 +138,36 @@ func fragment(seq uint32, timestamp uint64, duration uint32, payload []byte) []b
 	return append(moof, box("mdat", payload)...)
 }
 
+type DecoderOptions struct {
+	Process    media.AudioProcess
+	Analyzer   *media.Analyzer
+	SpeakerDID string
+	Source     string
+}
+
 type Decoder struct {
-	input     io.WriteCloser
-	cancel    context.CancelFunc
-	done      chan struct{}
-	mu        sync.Mutex
-	seq       uint32
-	timestamp uint64
-	sdp       SDP
-	err       error
+	input      io.WriteCloser
+	cancel     context.CancelFunc
+	done       chan struct{}
+	mu         sync.Mutex
+	seq        uint32
+	timestamp  uint64
+	sdp        SDP
+	analyzer   *media.Analyzer
+	speakerDID string
+	source     string
+	err        error
 }
 
 func NewDecoder(ctx context.Context, ffmpeg string, s SDP, output io.Writer) (*Decoder, error) {
+	return NewDecoderWithOptions(ctx, ffmpeg, s, output, DecoderOptions{})
+}
+
+func NewDecoderWithOptions(ctx context.Context, ffmpeg string, s SDP, output io.Writer, opt DecoderOptions) (*Decoder, error) {
 	if ffmpeg == "" {
 		return nil, errors.New("AirPlay requires FFmpeg")
 	}
+	proc := media.NormalizeAudioProcess(opt.Process)
 	ctx, cancel := context.WithCancel(ctx)
 	args := []string{"-hide_banner", "-loglevel", "error", "-nostdin", "-probesize", "32768", "-analyzeduration", "0"}
 	if s.Codec == "L16" {
@@ -158,7 +175,11 @@ func NewDecoder(ctx context.Context, ffmpeg string, s SDP, output io.Writer) (*D
 	} else {
 		args = append(args, "-f", "mp4")
 	}
-	args = append(args, "-i", "pipe:0", "-vn", "-c:a", "libmp3lame", "-b:a", "192k", "-write_xing", "0", "-flush_packets", "1", "-f", "mp3", "pipe:1")
+	args = append(args, "-i", "pipe:0", "-vn")
+	if af := media.FFmpegFilterChain(proc); af != "" {
+		args = append(args, "-af", af)
+	}
+	args = append(args, "-c:a", "libmp3lame", "-b:a", strconv.Itoa(proc.Bitrate)+"k", "-write_xing", "0", "-flush_packets", "1", "-f", "mp3", "pipe:1")
 	cmd := exec.CommandContext(ctx, ffmpeg, args...)
 	cmd.Stdout = output
 	cmd.Stderr = decoderLog{}
@@ -172,7 +193,11 @@ func NewDecoder(ctx context.Context, ffmpeg string, s SDP, output io.Writer) (*D
 		cancel()
 		return nil, err
 	}
-	d := &Decoder{input: input, cancel: cancel, done: make(chan struct{}), sdp: s}
+	source := opt.Source
+	if source == "" {
+		source = "airplay"
+	}
+	d := &Decoder{input: input, cancel: cancel, done: make(chan struct{}), sdp: s, analyzer: opt.Analyzer, speakerDID: opt.SpeakerDID, source: source}
 	go func() { err := cmd.Wait(); d.mu.Lock(); d.err = err; d.mu.Unlock(); close(d.done) }()
 	if s.Codec == "AppleLossless" {
 		if _, err = input.Write(s.initMP4()); err != nil {
@@ -189,6 +214,9 @@ func (d *Decoder) WritePacket(payload []byte) error {
 		d.timestamp += uint64(d.sdp.ALAC[0])
 		_, err := d.input.Write(p)
 		return err
+	}
+	if d.analyzer != nil {
+		d.analyzer.FeedPCM16BE(d.speakerDID, d.source, d.sdp.Rate, d.sdp.Channels, payload)
 	}
 	_, err := d.input.Write(payload)
 	return err

@@ -1,7 +1,7 @@
 appname=com.bearhero.miair-plus
-version=2.1.5
+version=2.1.6
 display_name=MiAir Plus
-desc=小爱音箱 DLNA / AirPlay 音乐投送与自定义音乐闹钟。支持音乐上传、NAS 选曲、工作日与节假日规则，内置 FFmpeg，x86_64 / ARM64 通用。AirPlay 2 为预览功能。
+desc=MiAir Plus 是一款专为飞牛 fnOS 打造的轻量原生小爱音箱音频中枢，融合 DLNA 投送、AirPlay / AirPlay 2 隔空播放、自定义音乐闹钟与 AI 语音接管，打破生态壁垒：手机网易云音乐、QQ 音乐一键直连，苹果设备隔空直投，让家里的小爱音箱瞬间解锁全能无线音响新玩法！<br>📱 钛银液态磨砂控制台开箱即用，米家扫码一键登录，支持飞牛统一网关与手机 App 远程访问<br>🔊 网易云 / QQ 音乐 DLNA 直连 + iPhone / iPad / Mac 隔空播放，支持硬件音量同步<br>🎵 实时 PCM 频谱 / 极光声环可视化，内置 FFmpeg 5 档 EQ、动态响度与 320k 音质<br>⏰ 自定义音乐闹钟：支持法定工作日 / 节假日规则、本地上传与 NAS 选曲授权、整首与循环播放<br>🤖 实验性 DeepSeek AI 问答与小爱语音接管：流式分句播报、连续对话与第三方真人 TTS 音色<br>⚡ Go 原生单二进制低占用，内置完整音频组件，支持 x86_64 与 ARM64<br>⚠️ 使用须知：本项目为 GPL-3.0 开源社区作品，与小米、苹果公司无关，完全免费使用。<br>📚 项目主页与文档：<a href="https://github.com/BearHero520/miair-plus" target="_blank">GitHub · MiAir Plus</a>
 platform=all
 source=thirdparty
 maintainer=BearHero520
@@ -14,4 +14,4 @@ checkport=true
 ctl_stop=true
 disable_authorization_path=false
 micro_app=true
-changelog=修复 AirPlay 2 两项音量问题：1) 手机控制中心拉到静音（-30 dB / -144 dB）时同步清空 PCM 音频流，彻底静音不再受小爱硬件最低音量 4 限制；2) 断开重连播放不再下发旧音量覆盖音箱当前音量，消除重连自动掉回 4 及音量按键提示音。
+changelog=全新钛银液态磨砂界面（深浅双主题、PC/平板/移动端自适应与弹性滑动切换）；新增实时 PCM 音频可视化（柱状频谱、波状波形、极光声环与实时 dB 电平）及 FFmpeg 音频处理（5 档 EQ 预设、动态响度、转码码率）；新增实验性 DeepSeek AI 问答与小爱语音接管（流式分句播报、抢占打断、连续对话窗口、语音停止词与第三方 OpenAI 兼容真人 TTS 音色引擎）。

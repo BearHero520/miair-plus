@@ -272,9 +272,9 @@ func (c *Client) Devices(ctx context.Context) ([]config.Speaker, error) {
 	}
 	return result, nil
 }
-func (c *Client) Ubus(ctx context.Context, device, method string, message any) (map[string]any, error) {
+func (c *Client) UbusPath(ctx context.Context, device, path, method string, message any) (map[string]any, error) {
 	b, _ := json.Marshal(message)
-	r, err := c.call(ctx, "/remote/ubus", url.Values{"deviceId": {device}, "method": {method}, "path": {"mediaplayer"}, "message": {string(b)}})
+	r, err := c.call(ctx, "/remote/ubus", url.Values{"deviceId": {device}, "method": {method}, "path": {path}, "message": {string(b)}})
 	if err != nil {
 		return nil, err
 	}
@@ -286,6 +286,89 @@ func (c *Client) Ubus(ctx context.Context, device, method string, message any) (
 		return nil, fmt.Errorf("音箱拒绝操作（代码 %d）", number(data["code"]))
 	}
 	return data, nil
+}
+func (c *Client) Ubus(ctx context.Context, device, method string, message any) (map[string]any, error) {
+	return c.UbusPath(ctx, device, "mediaplayer", method, message)
+}
+
+// Speak sends text-to-speech directly to a XiaoAI speaker via MiNA ubus mibrain.
+func (c *Client) Speak(ctx context.Context, s config.Speaker, text string) error {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return errors.New("朗读文本不能为空")
+	}
+	if s.DeviceID == "" {
+		return errors.New("音箱缺少设备标识，请重新刷新小米设备列表")
+	}
+	_, err := c.UbusPath(ctx, s.DeviceID, "mibrain", "text_to_speech", map[string]any{"text": text})
+	return err
+}
+
+// ConversationRecord represents the most recent voice utterance captured by XiaoAI.
+type ConversationRecord struct {
+	Time  int64
+	Query string
+}
+
+// LatestConversation polls XiaoAI's latest voice dialogue entry for experimental voice takeover.
+func (c *Client) LatestConversation(ctx context.Context, s config.Speaker) (ConversationRecord, error) {
+	if s.DeviceID == "" || s.Hardware == "" {
+		return ConversationRecord{}, errors.New("音箱缺少设备或型号标识")
+	}
+	credentials := c.Store.Snapshot().Xiaomi
+	if credentials.ServiceToken == "" {
+		if err := c.refresh(ctx, false); err != nil {
+			return ConversationRecord{}, err
+		}
+	}
+	for attempt := 0; attempt < 2; attempt++ {
+		credentials = c.Store.Snapshot().Xiaomi
+		q := url.Values{
+			"source":    {"dialogu"},
+			"hardware":  {s.Hardware},
+			"timestamp": {strconv.FormatInt(time.Now().UnixMilli(), 10)},
+			"limit":     {"2"},
+		}
+		uri := "https://userprofile.mina.mi.com/device_profile/v2/conversation?" + q.Encode()
+		cookies := map[string]string{
+			"userId":       credentials.UserID,
+			"serviceToken": credentials.ServiceToken,
+			"deviceId":     s.DeviceID,
+		}
+		r, err := c.request(ctx, c.HTTP, "GET", uri, nil, cookies)
+		if err != nil {
+			return ConversationRecord{}, err
+		}
+		if number(r["code"]) == 401 && attempt == 0 {
+			if err = c.refresh(ctx, true); err != nil {
+				return ConversationRecord{}, err
+			}
+			continue
+		}
+		if number(r["code"]) != 0 {
+			return ConversationRecord{}, fmt.Errorf("对话记录读取失败（代码 %d）", number(r["code"]))
+		}
+		rawData := str(r["data"])
+		if rawData == "" {
+			return ConversationRecord{}, nil
+		}
+		var payload struct {
+			Records []struct {
+				Time  int64  `json:"time"`
+				Query string `json:"query"`
+			} `json:"records"`
+		}
+		if err := json.Unmarshal([]byte(rawData), &payload); err != nil {
+			return ConversationRecord{}, nil
+		}
+		for _, rec := range payload.Records {
+			if strings.TrimSpace(rec.Query) != "" {
+				return ConversationRecord{Time: rec.Time, Query: strings.TrimSpace(rec.Query)}, nil
+			}
+		}
+		return ConversationRecord{}, nil
+	}
+	return ConversationRecord{}, errors.New("小米认证失败")
 }
 func (c *Client) Play(ctx context.Context, s config.Speaker, uri string) error {
 	if s.Compatibility {

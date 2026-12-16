@@ -22,7 +22,7 @@
     <div class="about-row"><span>{{fnosHost.error||'主题与版本来自飞牛宿主'}}</span><n-button :loading="hostBusy" @click="refreshHost">刷新</n-button><n-button @click="openSettings">应用设置</n-button></div>
    </template>
   </section>
-  <section class="about-license"><h3>开源与致谢</h3><p>本项目采用 <a href="https://github.com/BearHero520/miair-plus/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">GPL-3.0</a> 许可证。感谢 MiAir、miair-next 与相关开源组件。</p><a href="https://github.com/BearHero520/miair-plus/blob/main/UPSTREAM.md" target="_blank" rel="noopener noreferrer">查看来源与许可 ↗</a></section>
+  <section class="about-license"><h3>开源许可</h3><p>本软件基于 <a href="https://github.com/BearHero520/miair-plus/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">GPL-3.0</a> 开源发布，包含第三方开源组件与上游项目声明。</p><a href="https://github.com/BearHero520/miair-plus/blob/main/UPSTREAM.md" target="_blank" rel="noopener noreferrer">查看来源与许可 ↗</a></section>
  </div>
 </template>
 <script setup lang="ts">

@@ -28,7 +28,8 @@ func (a *API) exportConfig(w http.ResponseWriter, r *http.Request) {
 	p := &settingsPatch{Hostname: &s.Hostname, Port: &s.DLNAPort, AutoPlay: &s.AutoPlay,
 		Recover: &s.AutoRecover, Volume: &s.DefaultVolume, AirPlay: &s.AirPlay,
 		AirPlay2: &s.AirPlay2, AirPlay2Port: &s.AirPlay2Port, AirPlay2Target: &s.AirPlay2Target, FFmpeg: &s.FFmpeg,
-		AudioID: &s.AudioID, AutoCheckUpdate: &s.AutoCheckUpdate, Speakers: map[string]speakerPatch{}}
+		AudioID: &s.AudioID, AudioEQPreset: &s.AudioEQPreset, AudioLoudness: &s.AudioLoudness, AudioBitrate: &s.AudioBitrate,
+		AutoCheckUpdate: &s.AutoCheckUpdate, Speakers: map[string]speakerPatch{}}
 	for did, sp := range s.Speakers {
 		p.Speakers[did] = speakerPatch{Enabled: &sp.Enabled, Name: &sp.DLNAName, Compatibility: &sp.Compatibility}
 	}

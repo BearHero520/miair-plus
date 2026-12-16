@@ -12,14 +12,32 @@ export interface NowPlaying {
   client: string
 }
 
+export interface AudioTelemetry {
+  active: boolean
+  speaker_did?: string
+  source?: string
+  sample_rate: number
+  channels: number
+  level: number
+  bars: number[]
+  wave: number[]
+  audio_eq_preset?: string
+  audio_loudness?: boolean
+  audio_bitrate?: number
+}
+
 export interface StatusMessage {
   type: 'status'
   dlna_running: boolean
   renderers_count: number
+  audio_eq_preset?: string
+  audio_loudness?: boolean
+  audio_bitrate?: number
   speakers: {
     did: string
     enabled: boolean
     dlna_name: string
+    hardware?: string
     transport_state: string
     current_uri: string
     airplay_active: boolean
@@ -37,6 +55,7 @@ export interface LogMessage {
 export function useWebSocket() {
   const connected = ref(false)
   const status = ref<StatusMessage | null>(null)
+  const audio = ref<AudioTelemetry | null>(null)
   const logLines = ref<string[]>([])
   let ws: WebSocket | null = null
   let retryTimer: number | null = null
@@ -63,6 +82,8 @@ export function useWebSocket() {
         const msg = JSON.parse(ev.data)
         if (msg.type === 'status') {
           status.value = msg
+        } else if (msg.type === 'audio') {
+          audio.value = msg
         } else if (msg.type === 'log') {
           logLines.value.push(msg.line)
           if (logLines.value.length > 500) logLines.value.shift()
@@ -105,5 +126,5 @@ export function useWebSocket() {
   connect()
   onUnmounted(disconnect)
 
-  return { connected, status, logLines }
+  return { connected, status, audio, logLines }
 }

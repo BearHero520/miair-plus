@@ -30,6 +30,9 @@ type Options struct {
 	Port                                   int
 	Target                                 airplay.Target
 	Publish                                func(*media.Live) (string, func())
+	Process                                func() media.AudioProcess
+	Analyzer                               *media.Analyzer
+	SpeakerDID                             string
 }
 
 type Receiver struct {
@@ -395,7 +398,16 @@ func (r *Receiver) bridge(ctx context.Context, o Options, pcm io.Reader, metadat
 				url, remove := o.Publish(live)
 				unpublish = remove
 				ready := make(chan struct{})
-				d, e := airplay.NewDecoder(audioCtx, o.FFmpeg, airplay.SDP{Codec: "L16", Rate: 44100, Channels: 2}, &audioReady{Writer: live, ready: ready})
+				var proc media.AudioProcess
+				if o.Process != nil {
+					proc = o.Process()
+				}
+				d, e := airplay.NewDecoderWithOptions(audioCtx, o.FFmpeg, airplay.SDP{Codec: "L16", Rate: 44100, Channels: 2}, &audioReady{Writer: live, ready: ready}, airplay.DecoderOptions{
+					Process:    proc,
+					Analyzer:   o.Analyzer,
+					SpeakerDID: o.SpeakerDID,
+					Source:     "airplay2",
+				})
 				if e != nil {
 					cancel()
 					live.Close()

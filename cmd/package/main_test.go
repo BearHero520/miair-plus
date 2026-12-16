@@ -81,6 +81,28 @@ func TestUniversalArchivePermissionsAndChecksum(t *testing.T) {
 	}
 }
 
+func TestNormalizeSignedOuterModesPreservesBytes(t *testing.T) {
+	origApp := []byte("exact-signed-app-tgz-bytes")
+	origMain := []byte("#!/bin/sh\nexit 0\n")
+	origSig := []byte(`{"signature":"abc"}`)
+	fpk := archive(t, map[string][]byte{
+		"app.tgz":                 origApp,
+		"cmd/main":                origMain,
+		"META-INF/signature.json": origSig,
+	})
+	fixed, err := normalizeSignedOuterModesBytes(fpk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	files, modes := readArchive(t, fixed)
+	if modes["cmd/main"] != 0755 || modes["app.tgz"] != 0644 || modes["META-INF/signature.json"] != 0644 {
+		t.Fatalf("unexpected outer modes: %v", modes)
+	}
+	if !bytes.Equal(files["app.tgz"], origApp) || !bytes.Equal(files["cmd/main"], origMain) || !bytes.Equal(files["META-INF/signature.json"], origSig) {
+		t.Fatal("signed file bytes were altered")
+	}
+}
+
 func TestFnpackBuildArgsAndPlatforms(t *testing.T) {
 	if got := fnpackBuildArgs("/tmp/stage", "", "", false); !reflect.DeepEqual(got, []string{"build", "--directory", "/tmp/stage"}) {
 		t.Fatalf("default args mismatch: %v", got)

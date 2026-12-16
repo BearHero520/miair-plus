@@ -36,6 +36,51 @@ type Credentials struct {
 	DeviceID     string `json:"device_id"`
 	IssuedAt     int64  `json:"issued_at"`
 }
+type AIConfig struct {
+	Enabled         bool     `json:"enabled"`
+	BaseURL         string   `json:"base_url"`
+	APIKey          string   `json:"api_key"`
+	Model           string   `json:"model"`
+	SystemPrompt    string   `json:"system_prompt"`
+	AutoSpeak       bool     `json:"auto_speak"`
+	StreamSpeak     bool     `json:"stream_speak"`
+	DefaultSpeaker  string   `json:"default_speaker"`
+	VoiceTakeover   bool     `json:"voice_takeover"`
+	TriggerPrefixes []string `json:"trigger_prefixes"`
+	ExitKeywords    []string `json:"exit_keywords"`
+	InterruptPrompt string   `json:"interrupt_prompt"`
+	KeepAliveSec    int      `json:"keep_alive_sec"`
+	PollSeconds     int      `json:"poll_seconds"`
+	IncludeContext  bool     `json:"include_context"`
+	TTSMode         string   `json:"tts_mode"` // "xiaoai" | "openai"
+	TTSBaseURL      string   `json:"tts_base_url"`
+	TTSAPIKey       string   `json:"tts_api_key"`
+	TTSModel        string   `json:"tts_model"`
+	TTSVoice        string   `json:"tts_voice"`
+}
+
+func DefaultAIConfig() AIConfig {
+	return AIConfig{
+		Enabled:         false,
+		BaseURL:         "https://api.deepseek.com",
+		Model:           "deepseek-chat",
+		SystemPrompt:    "你是接入小爱音箱的 DeepSeek 语音助手。回答准确、自然、口语化，尽量简洁，避免输出冗长 Markdown 符号以便音箱朗读。",
+		AutoSpeak:       false,
+		StreamSpeak:     true,
+		VoiceTakeover:   false,
+		TriggerPrefixes: []string{"请问", "问一下", "帮我问", "deepseek"},
+		ExitKeywords:    []string{"闭嘴", "停止", "退出对话", "结束对话", "退下"},
+		InterruptPrompt: "稍等",
+		KeepAliveSec:    45,
+		PollSeconds:     1,
+		IncludeContext:  true,
+		TTSMode:         "xiaoai",
+		TTSBaseURL:      "",
+		TTSModel:        "tts-1",
+		TTSVoice:        "zh-CN-XiaoxiaoNeural",
+	}
+}
+
 type State struct {
 	AutoCheckUpdate bool               `json:"auto_check_update"`
 	Alarms          []Alarm            `json:"alarms,omitempty"`
@@ -56,6 +101,10 @@ type State struct {
 	CacheMB         int                `json:"cache_mb"`
 	FFmpeg          string             `json:"ffmpeg_path"`
 	AudioID         string             `json:"default_audio_id"`
+	AudioEQPreset   string             `json:"audio_eq_preset"`
+	AudioLoudness   bool               `json:"audio_loudness"`
+	AudioBitrate    int                `json:"audio_bitrate"`
+	AI              AIConfig           `json:"ai"`
 	Xiaomi          Credentials        `json:"xiaomi"`
 	Speakers        map[string]Speaker `json:"speakers"`
 }
@@ -76,7 +125,7 @@ func Open(dir string) (*Store, error) {
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return nil, err
 	}
-	s := &Store{path: filepath.Join(dir, "miair-plus.json"), state: State{AutoCheckUpdate: true, Version: 1, Secret: Random(32), DLNAPort: 8311, AirPlay2Port: 7000, AirPlay: true, AutoPlay: true, AutoRecover: true, DefaultVolume: 40, CacheMB: 32, AudioID: "1582971365183456177", Speakers: map[string]Speaker{}}}
+	s := &Store{path: filepath.Join(dir, "miair-plus.json"), state: State{AutoCheckUpdate: true, Version: 1, Secret: Random(32), DLNAPort: 8311, AirPlay2Port: 7000, AirPlay: true, AutoPlay: true, AutoRecover: true, DefaultVolume: 40, CacheMB: 32, AudioID: "1582971365183456177", AudioEQPreset: "flat", AudioBitrate: 192, AI: DefaultAIConfig(), Speakers: map[string]Speaker{}}}
 	b, err := os.ReadFile(s.path)
 	if err == nil {
 		if err = json.Unmarshal(b, &s.state); err != nil {
@@ -94,6 +143,40 @@ func Open(dir string) (*Store, error) {
 	if s.state.Speakers == nil {
 		s.state.Speakers = map[string]Speaker{}
 	}
+	if s.state.AudioEQPreset == "" {
+		s.state.AudioEQPreset = "flat"
+	}
+	if s.state.AudioBitrate == 0 {
+		s.state.AudioBitrate = 192
+	}
+	defAI := DefaultAIConfig()
+	if s.state.AI.BaseURL == "" {
+		s.state.AI.BaseURL = defAI.BaseURL
+	}
+	if s.state.AI.Model == "" {
+		s.state.AI.Model = defAI.Model
+	}
+	if s.state.AI.SystemPrompt == "" {
+		s.state.AI.SystemPrompt = defAI.SystemPrompt
+	}
+	if s.state.AI.PollSeconds < 1 || s.state.AI.PollSeconds > 15 {
+		s.state.AI.PollSeconds = defAI.PollSeconds
+	}
+	if s.state.AI.TriggerPrefixes == nil {
+		s.state.AI.TriggerPrefixes = defAI.TriggerPrefixes
+	}
+	if s.state.AI.ExitKeywords == nil {
+		s.state.AI.ExitKeywords = defAI.ExitKeywords
+	}
+	if s.state.AI.TTSMode != "xiaoai" && s.state.AI.TTSMode != "openai" {
+		s.state.AI.TTSMode = defAI.TTSMode
+	}
+	if s.state.AI.TTSModel == "" {
+		s.state.AI.TTSModel = defAI.TTSModel
+	}
+	if s.state.AI.TTSVoice == "" {
+		s.state.AI.TTSVoice = defAI.TTSVoice
+	}
 	if s.state.Secret == "" {
 		s.state.Secret = Random(32)
 	}
@@ -108,6 +191,8 @@ func Open(dir string) (*Store, error) {
 func clone(s State) State {
 	result := s
 	result.Alarms = append([]Alarm(nil), s.Alarms...)
+	result.AI.TriggerPrefixes = append([]string(nil), s.AI.TriggerPrefixes...)
+	result.AI.ExitKeywords = append([]string(nil), s.AI.ExitKeywords...)
 	result.Speakers = make(map[string]Speaker, len(s.Speakers))
 	for k, v := range s.Speakers {
 		result.Speakers[k] = v

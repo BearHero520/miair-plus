@@ -31,6 +31,9 @@ export interface Settings {
   auto_restart: boolean
   default_cover_url: string
   default_audio_id: string
+  audio_eq_preset?: string
+  audio_loudness?: boolean
+  audio_bitrate?: number
   touchscreen_lyrics: boolean
   notify_type: string
   notify_feishu_webhook: string
@@ -55,6 +58,9 @@ export async function saveSettings(payload: Partial<Settings> & { password?: str
 
 export interface SystemStatus {
   ffmpeg_available?: boolean
+  audio_eq_preset?: string
+  audio_loudness?: boolean
+  audio_bitrate?: number
   version: string
   dlna_running: boolean
   renderers_count: number

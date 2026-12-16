@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"github.com/BearHero520/miair-plus/internal/config"
 	"github.com/BearHero520/miair-plus/internal/diagnostics"
+	"github.com/BearHero520/miair-plus/internal/media"
 	"github.com/BearHero520/miair-plus/internal/web"
 	"github.com/BearHero520/miair-plus/internal/xiaomi"
 	"github.com/gorilla/websocket"
@@ -26,7 +27,7 @@ import (
 	"unicode/utf8"
 )
 
-const Version = "2.1.5"
+const Version = "2.1.6"
 
 type API struct {
 	Store    *config.Store
@@ -220,6 +221,10 @@ func (a *API) api(w http.ResponseWriter, r *http.Request) {
 		a.alarmAPI(w, r, path)
 		return
 	}
+	if strings.HasPrefix(path, "ai/") {
+		a.aiAPI(w, r, path)
+		return
+	}
 	s := a.Store.Snapshot()
 	switch r.Method + " " + path {
 	case "GET me":
@@ -396,14 +401,16 @@ func (a *API) status() map[string]any {
 	var memory runtime.MemStats
 	runtime.ReadMemStats(&memory)
 	s := a.Store.Snapshot()
-	return map[string]any{"version": Version, "engine_version": runtime.Version(), "go_version": runtime.Version(), "arch": runtime.GOARCH, "dlna_running": running, "renderers_count": count, "hostname": host, "dlna_port": port, "has_account": s.Xiaomi.UserID != "", "logged_in": s.Xiaomi.ServiceToken != "", "uptime_seconds": time.Since(a.started).Seconds(), "memory_mb": float64(memory.Sys) / (1 << 20), "memory_source": "go_runtime", "airplay_enabled": s.AirPlay, "airplay2_enabled": s.AirPlay2, "airplay2_target": s.AirPlay2Target, "airplay2_port": s.AirPlay2Port, "ffmpeg_available": codec}
+	proc := a.Manager.AudioProcess()
+	return map[string]any{"version": Version, "engine_version": runtime.Version(), "go_version": runtime.Version(), "arch": runtime.GOARCH, "dlna_running": running, "renderers_count": count, "hostname": host, "dlna_port": port, "has_account": s.Xiaomi.UserID != "", "logged_in": s.Xiaomi.ServiceToken != "", "uptime_seconds": time.Since(a.started).Seconds(), "memory_mb": float64(memory.Sys) / (1 << 20), "memory_source": "go_runtime", "airplay_enabled": s.AirPlay, "airplay2_enabled": s.AirPlay2, "airplay2_target": s.AirPlay2Target, "airplay2_port": s.AirPlay2Port, "ffmpeg_available": codec, "audio_eq_preset": proc.EQPreset, "audio_loudness": proc.Loudness, "audio_bitrate": proc.Bitrate}
 }
 func (a *API) settings() map[string]any {
 	ap2Running, ap2Error := a.Manager.AirPlay2Info()
 	ffmpegResolved, ffmpegSource := a.Manager.FFmpegInfo()
 	s := a.Store.Snapshot()
 	_, _, n, running, codec := a.Manager.Info()
-	return map[string]any{"version": Version, "engine_version": runtime.Version(), "hostname": s.Hostname, "dlna_port": s.DLNAPort, "auto_play_on_set_uri": s.AutoPlay, "auto_restart": s.AutoRecover, "auto_check_update": s.AutoCheckUpdate, "default_volume": s.DefaultVolume, "default_audio_id": s.AudioID, "airplay_enabled": s.AirPlay, "airplay2_enabled": s.AirPlay2, "airplay2_target": s.AirPlay2Target, "airplay2_port": s.AirPlay2Port, "ffmpeg_path": s.FFmpeg, "ffmpeg_resolved": ffmpegResolved, "ffmpeg_source": ffmpegSource, "ffmpeg_available": codec, "has_account": s.Xiaomi.UserID != "", "speakers": s.Speakers, "airplay2_running": ap2Running, "airplay2_error": ap2Error, "mi_did": "", "cookie": "", "dlna_running": running, "renderers_count": n, "need_use_play_music_api": []string{}}
+	proc := a.Manager.AudioProcess()
+	return map[string]any{"version": Version, "engine_version": runtime.Version(), "hostname": s.Hostname, "dlna_port": s.DLNAPort, "auto_play_on_set_uri": s.AutoPlay, "auto_restart": s.AutoRecover, "auto_check_update": s.AutoCheckUpdate, "default_volume": s.DefaultVolume, "default_audio_id": s.AudioID, "airplay_enabled": s.AirPlay, "airplay2_enabled": s.AirPlay2, "airplay2_target": s.AirPlay2Target, "airplay2_port": s.AirPlay2Port, "ffmpeg_path": s.FFmpeg, "ffmpeg_resolved": ffmpegResolved, "ffmpeg_source": ffmpegSource, "ffmpeg_available": codec, "audio_eq_preset": proc.EQPreset, "audio_loudness": proc.Loudness, "audio_bitrate": proc.Bitrate, "has_account": s.Xiaomi.UserID != "", "speakers": s.Speakers, "airplay2_running": ap2Running, "airplay2_error": ap2Error, "mi_did": "", "cookie": "", "dlna_running": running, "renderers_count": n, "need_use_play_music_api": []string{}}
 }
 
 type speakerPatch struct {
@@ -425,6 +432,9 @@ type settingsPatch struct {
 	AirPlay2Target  *string                 `json:"airplay2_target"`
 	FFmpeg          *string                 `json:"ffmpeg_path"`
 	AudioID         *string                 `json:"default_audio_id"`
+	AudioEQPreset   *string                 `json:"audio_eq_preset,omitempty"`
+	AudioLoudness   *bool                   `json:"audio_loudness,omitempty"`
+	AudioBitrate    *int                    `json:"audio_bitrate,omitempty"`
 	Speakers        map[string]speakerPatch `json:"speakers"`
 }
 
@@ -501,6 +511,29 @@ func (p settingsPatch) apply(s *config.State) error {
 		}
 		s.AudioID = *p.AudioID
 	}
+	if p.AudioEQPreset != nil {
+		if !media.ValidEQPreset(*p.AudioEQPreset) {
+			return errors.New("不支持的均衡器预设")
+		}
+		preset := *p.AudioEQPreset
+		if preset == "" {
+			preset = "flat"
+		}
+		s.AudioEQPreset = preset
+	}
+	if p.AudioLoudness != nil {
+		s.AudioLoudness = *p.AudioLoudness
+	}
+	if p.AudioBitrate != nil {
+		if !media.ValidBitrate(*p.AudioBitrate) {
+			return errors.New("不支持的转码码率")
+		}
+		br := *p.AudioBitrate
+		if br == 0 {
+			br = 192
+		}
+		s.AudioBitrate = br
+	}
 	for did, change := range p.Speakers {
 		sp, ok := s.Speakers[did]
 		if !ok {
@@ -576,24 +609,66 @@ func (a *API) websocket(w http.ResponseWriter, r *http.Request, token string) {
 			}
 		}
 	}()
-	tick := time.NewTicker(2 * time.Second)
-	defer tick.Stop()
-	for {
+	statusTick := time.NewTicker(2 * time.Second)
+	defer statusTick.Stop()
+	audioTick := time.NewTicker(100 * time.Millisecond)
+	defer audioTick.Stop()
+	sendStatus := func() error {
 		if !a.valid(token) {
 			conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(4401, "session expired"), time.Now().Add(time.Second))
-			return
+			return errors.New("session expired")
 		}
 		_, _, n, running, _ := a.Manager.Info()
+		proc := a.Manager.AudioProcess()
 		conn.SetWriteDeadline(time.Now().Add(3 * time.Second))
-		if err = conn.WriteJSON(map[string]any{"type": "status", "dlna_running": running, "renderers_count": n, "speakers": a.Manager.Snapshots()}); err != nil {
-			return
-		}
+		return conn.WriteJSON(map[string]any{
+			"type":            "status",
+			"dlna_running":    running,
+			"renderers_count": n,
+			"speakers":        a.Manager.Snapshots(),
+			"audio_eq_preset": proc.EQPreset,
+			"audio_loudness":  proc.Loudness,
+			"audio_bitrate":   proc.Bitrate,
+		})
+	}
+	if err = sendStatus(); err != nil {
+		return
+	}
+	wasAudioActive := false
+	for {
 		select {
 		case <-a.ctx.Done():
 			return
 		case <-done:
 			return
-		case <-tick.C:
+		case <-statusTick.C:
+			if err = sendStatus(); err != nil {
+				return
+			}
+		case <-audioTick.C:
+			frame := a.Manager.Visualizer()
+			if !frame.Active && !wasAudioActive {
+				continue
+			}
+			wasAudioActive = frame.Active
+			proc := a.Manager.AudioProcess()
+			conn.SetWriteDeadline(time.Now().Add(2 * time.Second))
+			if err = conn.WriteJSON(map[string]any{
+				"type":            "audio",
+				"active":          frame.Active,
+				"speaker_did":     frame.SpeakerDID,
+				"source":          frame.Source,
+				"sample_rate":     frame.SampleRate,
+				"channels":        frame.Channels,
+				"level":           frame.Level,
+				"bars":            frame.Bars,
+				"wave":            frame.Wave,
+				"audio_eq_preset": proc.EQPreset,
+				"audio_loudness":  proc.Loudness,
+				"audio_bitrate":   proc.Bitrate,
+			}); err != nil {
+				return
+			}
 		}
 	}
 }

@@ -1,8 +1,10 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"github.com/BearHero520/miair-plus/internal/ai"
 	"github.com/BearHero520/miair-plus/internal/airplay"
 	"github.com/BearHero520/miair-plus/internal/airplay2"
 	"github.com/BearHero520/miair-plus/internal/config"
@@ -19,6 +21,11 @@ import (
 	"sync"
 	"time"
 )
+
+type ttsClip struct {
+	data    []byte
+	expires time.Time
+}
 
 type Manager struct {
 	alarms      *AlarmEngine
@@ -47,12 +54,58 @@ type Manager struct {
 	noDiscovery bool
 	wake        chan struct{}
 	closed      bool
+	analyzer    *media.Analyzer
+	aiEngine    *ai.Engine
+	ttsClips    map[string]ttsClip
 }
 
 func NewManager(ctx context.Context, store *config.Store, client *xiaomi.Client, noDiscovery bool) *Manager {
-	m := &Manager{ctx: ctx, store: store, client: client, noDiscovery: noDiscovery, renderers: map[string]*dlna.Renderer{}, air: map[string]*airplay.Server{}, live: map[string]*media.Live{}, names: map[string]string{}, errors: map[string]string{}, wake: make(chan struct{}, 1), events: dlna.NewEvents(ctx)}
+	m := &Manager{ctx: ctx, store: store, client: client, noDiscovery: noDiscovery, renderers: map[string]*dlna.Renderer{}, air: map[string]*airplay.Server{}, live: map[string]*media.Live{}, names: map[string]string{}, errors: map[string]string{}, wake: make(chan struct{}, 1), events: dlna.NewEvents(ctx), analyzer: media.NewAnalyzer(), ttsClips: map[string]ttsClip{}}
+	m.aiEngine = ai.NewEngine(store, client, m.publishTTS)
 	m.alarms = newAlarms(store, m)
 	return m
+}
+
+func (m *Manager) publishTTS(mp3 []byte) (string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.host == "" || m.port == 0 {
+		return "", fmt.Errorf("局域网音频服务尚未启动")
+	}
+	now := time.Now()
+	for k, c := range m.ttsClips {
+		if now.After(c.expires) {
+			delete(m.ttsClips, k)
+		}
+	}
+	if len(m.ttsClips) >= 32 {
+		// Evict earliest expiring clip to stay bounded.
+		var oldestKey string
+		var oldestTime time.Time
+		for k, c := range m.ttsClips {
+			if oldestKey == "" || c.expires.Before(oldestTime) {
+				oldestKey = k
+				oldestTime = c.expires
+			}
+		}
+		delete(m.ttsClips, oldestKey)
+	}
+	id := config.Random(16)
+	m.ttsClips[id] = ttsClip{data: mp3, expires: now.Add(3 * time.Minute)}
+	return fmt.Sprintf("http://%s:%d/ai-tts/%s.mp3", m.host, m.port, id), nil
+}
+
+func (m *Manager) AudioProcess() media.AudioProcess {
+	s := m.store.Snapshot()
+	return media.NormalizeAudioProcess(media.AudioProcess{
+		EQPreset: s.AudioEQPreset,
+		Loudness: s.AudioLoudness,
+		Bitrate:  s.AudioBitrate,
+	})
+}
+
+func (m *Manager) Visualizer() media.VisualizerFrame {
+	return m.analyzer.Snapshot()
 }
 func LANHost(configured string) (string, error) {
 	if configured != "" {
@@ -106,6 +159,7 @@ func (m *Manager) Schedule() {
 }
 func (m *Manager) Run() {
 	go m.alarms.Run(m.ctx)
+	go m.aiEngine.Run(m.ctx)
 	m.Schedule()
 	retry := time.NewTicker(30 * time.Second)
 	defer retry.Stop()
@@ -162,6 +216,21 @@ func (m *Manager) Apply() error {
 		diagnostics.Event("info", "DLNA", "投送服务已启动", map[string]string{"地址": host, "端口": fmt.Sprint(state.DLNAPort)})
 		mux.Handle("/media/", m.proxy)
 		mux.Handle("/alarm-audio/", m.alarms)
+		mux.HandleFunc("GET /ai-tts/{file}", func(w http.ResponseWriter, r *http.Request) {
+			id := r.PathValue("file")
+			if len(id) > 4 && id[len(id)-4:] == ".mp3" {
+				id = id[:len(id)-4]
+			}
+			m.mu.RLock()
+			clip, ok := m.ttsClips[id]
+			m.mu.RUnlock()
+			if !ok || time.Now().After(clip.expires) {
+				http.NotFound(w, r)
+				return
+			}
+			w.Header().Set("Content-Type", "audio/mpeg")
+			http.ServeContent(w, r, id+".mp3", time.Now(), bytes.NewReader(clip.data))
+		})
 		mux.HandleFunc("GET /live/{id}", func(w http.ResponseWriter, r *http.Request) {
 			m.mu.RLock()
 			live := m.live[r.PathValue("id")]
@@ -242,6 +311,7 @@ func (m *Manager) Apply() error {
 				if e != nil {
 					nameError = e.Error()
 				} else {
+					a.SetAudioHooks(m.AudioProcess, m.analyzer)
 					m.air[did] = a
 				}
 			}
@@ -263,7 +333,7 @@ func (m *Manager) Apply() error {
 	}
 	ap2Error := ""
 	if target != "" && m.ap2 == nil && !m.noDiscovery {
-		m.ap2, err = airplay2.Start(m.ctx, airplay2.Options{Host: host, Port: state.AirPlay2Port, Name: state.Speakers[target].DisplayName(), Directory: filepath.Join(m.store.Directory(), "airplay2"), Runtime: airplay2.RuntimeDir(), FFmpeg: ffmpeg, Target: m.Lookup(dlna.UUID(target)), Publish: m.publish})
+		m.ap2, err = airplay2.Start(m.ctx, airplay2.Options{Host: host, Port: state.AirPlay2Port, Name: state.Speakers[target].DisplayName(), Directory: filepath.Join(m.store.Directory(), "airplay2"), Runtime: airplay2.RuntimeDir(), FFmpeg: ffmpeg, Target: m.Lookup(dlna.UUID(target)), Publish: m.publish, Process: m.AudioProcess, Analyzer: m.analyzer, SpeakerDID: target})
 		if err != nil {
 			ap2Error = err.Error()
 		} else {

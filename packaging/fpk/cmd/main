@@ -56,6 +56,10 @@ case "${1:-}" in
       # symlinks or touching runtime binaries and their clock capability.
       find -P "$STATE/data" -xdev -type d -exec chown "${TRIM_USERNAME:-miair-plus}:${TRIM_GROUPNAME:-miair-plus}" {} + -exec chmod 700 {} +
       find -P "$STATE/data" -xdev -type f -exec chown "${TRIM_USERNAME:-miair-plus}:${TRIM_GROUPNAME:-miair-plus}" {} + -exec chmod 600 {} +
+      [ ! -f "$APP" ] || chmod 755 "$APP"
+      if [ -d "$MIAIR_AUDIO_DIR/bin" ]; then
+        chmod 755 "$MIAIR_AUDIO_DIR/bin/"*
+      fi
       if [ -f "$MIAIR_AUDIO_DIR/bin/nqptp" ]; then
         if command -v setcap >/dev/null 2>&1; then
           setcap cap_net_bind_service=ep "$MIAIR_AUDIO_DIR/bin/nqptp" || echo 'AirPlay 2 clock capability setup failed' >&2
