@@ -208,7 +208,9 @@ func (l *Live) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(200)
 		return
 	}
+	const liveStartWindow = 16384
 	cursor := int64(0)
+	started := false
 	diagnostics.Event("info", "音频流", "播放器开始拉取实时音频", map[string]string{"客户端": r.RemoteAddr, "Range": r.Header.Get("Range")})
 	var sent int64
 	defer func() {
@@ -225,9 +227,14 @@ func (l *Live) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if oldest < 0 {
 			oldest = 0
 		}
-		if cursor == 0 && oldest > 0 {
-			cursor = l.end - 32768
-			if cursor < oldest {
+		if !started {
+			started = true
+			if l.end > liveStartWindow {
+				cursor = l.end - liveStartWindow
+				if cursor < oldest {
+					cursor = oldest
+				}
+			} else {
 				cursor = oldest
 			}
 		}

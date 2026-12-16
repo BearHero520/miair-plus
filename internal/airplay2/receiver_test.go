@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -15,17 +16,51 @@ import (
 	"github.com/BearHero520/miair-plus/internal/media"
 )
 
-type testTarget struct{ starts, ends atomic.Int32 }
+type testTarget struct {
+	starts, ends atomic.Int32
+	mu           sync.Mutex
+	volumes      []int
+}
 
 func (t *testTarget) StartAirPlay(context.Context, string, string) error { t.starts.Add(1); return nil }
 func (t *testTarget) EndAirPlay(context.Context)                         { t.ends.Add(1) }
-func (*testTarget) SetVolume(context.Context, int) error                 { return nil }
-func (*testTarget) Metadata(string, string)                              {}
+func (t *testTarget) SetVolume(_ context.Context, v int) error {
+	t.mu.Lock()
+	t.volumes = append(t.volumes, v)
+	t.mu.Unlock()
+	return nil
+}
+func (t *testTarget) volumeSnapshot() []int {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return append([]int(nil), t.volumes...)
+}
+func (*testTarget) Metadata(string, string) {}
 
 func TestConfigurationEscapesNames(t *testing.T) {
 	s := configuration("客厅\"; port=9; //", "eth0", 17001, 12345)
-	if !strings.Contains(s, `name = "客厅\"; port=9; //";`) || !strings.Contains(s, "socket_port = 12345") || !strings.Contains(s, "port = 17001;") || !strings.Contains(s, `nqptp_shared_memory_interface_name = "/nqptp";`) {
+	if !strings.Contains(s, `name = "客厅\"; port=9; //";`) || !strings.Contains(s, "socket_port = 12345") || !strings.Contains(s, "port = 17001;") || !strings.Contains(s, `nqptp_shared_memory_interface_name = "/nqptp";`) || !strings.Contains(s, `ignore_volume_control = "yes";`) {
 		t.Fatal(s)
+	}
+}
+
+func TestParseVolume(t *testing.T) {
+	cases := []struct {
+		payload string
+		want    int
+		ok      bool
+	}{
+		{"-144.00,0.00,0.00,0.00", 0, true},
+		{"-30.00,0.00,0.00,0.00", 1, true},
+		{"-15.00,0.00,0.00,0.00", 50, true},
+		{"0.00,0.00,0.00,0.00", 100, true},
+		{"bad", 0, false},
+	}
+	for _, tc := range cases {
+		got, ok := parseVolume(tc.payload)
+		if ok != tc.ok || got != tc.want {
+			t.Fatalf("parseVolume(%q) = (%d, %v), want (%d, %v)", tc.payload, got, ok, tc.want, tc.ok)
+		}
 	}
 }
 
@@ -87,6 +122,89 @@ func TestBridgeClosesSessionAndProducers(t *testing.T) {
 	}
 	if target.starts.Load() != 1 || target.ends.Load() != 1 || removed.Load() != 1 {
 		t.Fatalf("starts=%d ends=%d removed=%d", target.starts.Load(), target.ends.Load(), removed.Load())
+	}
+}
+
+func TestBridgeSyncsAndCoalescesHardwareVolume(t *testing.T) {
+	ff := os.Getenv("TEST_FFMPEG")
+	if ff == "" {
+		ff, _ = exec.LookPath("ffmpeg")
+	}
+	if ff == "" {
+		t.Skip("FFmpeg unavailable")
+	}
+	oldDelay := volumeSettleDelay
+	volumeSettleDelay = 40 * time.Millisecond
+	defer func() { volumeSettleDelay = oldDelay }()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	r := &Receiver{cancel: cancel, done: make(chan struct{})}
+	reader, writer := io.Pipe()
+	defer writer.Close()
+	udp, e := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if e != nil {
+		t.Fatal(e)
+	}
+	target := &testTarget{}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		r.bridge(ctx, Options{FFmpeg: ff, Target: target, Publish: func(*media.Live) (string, func()) { return "http://test/live", func() {} }}, reader, udp)
+	}()
+	go func() { b := make([]byte, 176400); _, _ = writer.Write(b) }()
+	deadline := time.After(5 * time.Second)
+	for target.starts.Load() == 0 {
+		select {
+		case <-deadline:
+			t.Fatal("audio did not start")
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	c, e := net.DialUDP("udp4", nil, udp.LocalAddr().(*net.UDPAddr))
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer c.Close()
+	// Simulate a fast iOS slider drag up to 100%; intermediate steps should coalesce.
+	for _, db := range []string{"-24.00", "-18.00", "-12.00", "-6.00", "0.00"} {
+		_, _ = c.Write([]byte("ssncpvol" + db + ",0.00,0.00,0.00"))
+		time.Sleep(5 * time.Millisecond)
+	}
+	deadline = time.After(2 * time.Second)
+	for {
+		vols := target.volumeSnapshot()
+		if len(vols) > 0 && vols[len(vols)-1] == 100 {
+			if len(vols) > 2 {
+				t.Fatalf("expected rapid slider drag to coalesce, got %v", vols)
+			}
+			break
+		}
+		select {
+		case <-deadline:
+			t.Fatalf("volume did not jump to 100, got %v", vols)
+		case <-time.After(15 * time.Millisecond):
+		}
+	}
+	// Mute should map -144 dB to 0.
+	_, _ = c.Write([]byte("ssncpvol-144.00,0.00,0.00,0.00"))
+	deadline = time.After(2 * time.Second)
+	for {
+		vols := target.volumeSnapshot()
+		if len(vols) > 0 && vols[len(vols)-1] == 0 {
+			break
+		}
+		select {
+		case <-deadline:
+			t.Fatalf("mute did not reach 0, got %v", vols)
+		case <-time.After(15 * time.Millisecond):
+		}
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("bridge did not exit cleanly")
 	}
 }
 

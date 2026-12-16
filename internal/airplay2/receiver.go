@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math"
 	"net"
 	"os"
 	"os/exec"
@@ -70,11 +71,35 @@ func interfaceName(host string) (string, error) {
 
 // strconv.Quote produces libconfig-compatible strings for validated UTF-8 names.
 func configuration(name, iface string, port, metadataPort int) string {
-	return fmt.Sprintf(`general = { name = %s; interface = %s; port = %d; service_type = "airplay2"; output_backend = "stdout"; nqptp_shared_memory_interface_name = "/nqptp"; };
+	return fmt.Sprintf(`general = { name = %s; interface = %s; port = %d; service_type = "airplay2"; output_backend = "stdout"; nqptp_shared_memory_interface_name = "/nqptp"; ignore_volume_control = "yes"; };
 stdout = { output_rate = 44100; output_format = "S16_BE"; output_channels = 2; };
 metadata = { enabled = "yes"; include_cover_art = "no"; socket_address = "127.0.0.1"; socket_port = %d; socket_msglength = 4096; };
 sessioncontrol = { active_state_timeout = 10.0; };
 `, strconv.Quote(name), strconv.Quote(iface), port, metadataPort)
+}
+
+var volumeSettleDelay = 120 * time.Millisecond
+
+// parseVolume converts Shairport Sync's ssnc/pvol payload
+// ("airplay_volume,volume,lowest_volume,highest_volume") into a 0-100 hardware
+// speaker volume, matching classic AirPlay's dB mapping.
+func parseVolume(payload string) (int, bool) {
+	first, _, _ := strings.Cut(strings.TrimSpace(payload), ",")
+	db, err := strconv.ParseFloat(strings.TrimSpace(first), 64)
+	if err != nil || math.IsNaN(db) || math.IsInf(db, 0) {
+		return 0, false
+	}
+	if db <= -144 {
+		return 0, true
+	}
+	volume := int(math.Round((db + 30) * 100 / 30))
+	if volume < 1 {
+		volume = 1
+	}
+	if volume > 100 {
+		volume = 100
+	}
+	return volume, true
 }
 
 func (r *Receiver) fail(err error) {
@@ -287,6 +312,14 @@ func (r *Receiver) bridge(ctx context.Context, o Options, pcm io.Reader, metadat
 	var unpublish func()
 	var playDone chan struct{}
 	var lastPCM time.Time
+	volumeCh := make(chan int, 1)
+	pushVolume := func(vol int) {
+		select {
+		case <-volumeCh:
+		default:
+		}
+		volumeCh <- vol
+	}
 	ended := false
 	end := func() {
 		if decoder == nil {
@@ -316,6 +349,11 @@ func (r *Receiver) bridge(ctx context.Context, o Options, pcm io.Reader, metadat
 			}
 			if e[:8] == "ssncpbeg" {
 				ended = false
+			}
+			if e[:8] == "ssncpvol" {
+				if vol, ok := parseVolume(e[8:]); ok {
+					pushVolume(vol)
+				}
 			}
 			if len(e) <= 2056 && decoder != nil && strings.HasPrefix(e, "core") {
 				// Artist/title packets may arrive independently; renderer owns merging.
@@ -357,9 +395,59 @@ func (r *Receiver) bridge(ctx context.Context, o Options, pcm io.Reader, metadat
 					case <-audioCtx.Done():
 						return
 					}
+					select {
+					case vol := <-volumeCh:
+						vCtx, vCancel := context.WithTimeout(audioCtx, 5*time.Second)
+						if err := o.Target.SetVolume(vCtx, vol); err != nil && audioCtx.Err() == nil {
+							log.Printf("AirPlay 2: 初始音箱音量同步失败: %v", err)
+						}
+						vCancel()
+					default:
+					}
+					if audioCtx.Err() != nil {
+						return
+					}
 					log.Printf("AirPlay 2: 转码音频已就绪，正在通知音箱播放")
 					if e := o.Target.StartAirPlay(audioCtx, url, "AirPlay 2"); e != nil && audioCtx.Err() == nil {
 						r.fail(fmt.Errorf("小米音箱启动播放失败: %w", e))
+						return
+					}
+					// Apply subsequent AirPlay 2 volume changes directly to the speaker's
+					// hardware volume, coalescing rapid slider drags so volume jumps promptly
+					// instead of ramping slowly through the buffered audio stream.
+					for {
+						var vol int
+						select {
+						case <-audioCtx.Done():
+							return
+						case vol = <-volumeCh:
+						}
+						if volumeSettleDelay > 0 {
+							timer := time.NewTimer(volumeSettleDelay)
+						settle:
+							for {
+								select {
+								case <-audioCtx.Done():
+									timer.Stop()
+									return
+								case vol = <-volumeCh:
+									if !timer.Stop() {
+										select {
+										case <-timer.C:
+										default:
+										}
+									}
+									timer.Reset(volumeSettleDelay)
+								case <-timer.C:
+									break settle
+								}
+							}
+						}
+						vCtx, vCancel := context.WithTimeout(audioCtx, 5*time.Second)
+						if err := o.Target.SetVolume(vCtx, vol); err != nil && audioCtx.Err() == nil {
+							log.Printf("AirPlay 2: 音箱音量同步失败: %v", err)
+						}
+						vCancel()
 					}
 				}()
 			}

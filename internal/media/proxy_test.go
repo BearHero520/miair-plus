@@ -102,3 +102,20 @@ func TestLiveIgnoresRangeProbes(t *testing.T) {
 		})
 	}
 }
+
+func TestLiveStartsNearLiveEdge(t *testing.T) {
+	live := NewLive(512*1024, "audio/mpeg")
+	stale := strings.Repeat("x", 100000)
+	fresh := strings.Repeat("y", 4096)
+	_, _ = live.Write([]byte(stale))
+	_, _ = live.Write([]byte(fresh))
+	live.Close()
+	w := httptest.NewRecorder()
+	live.ServeHTTP(w, httptest.NewRequest("GET", "/live/test", nil))
+	if w.Code != 200 {
+		t.Fatalf("status=%d", w.Code)
+	}
+	if w.Body.Len() != 16384 || !strings.HasSuffix(w.Body.String(), fresh) {
+		t.Fatalf("expected freshest 16384 bytes ending with fresh chunk, got %d bytes", w.Body.Len())
+	}
+}
