@@ -101,3 +101,21 @@ Windows 可用 `Copy-Item frontend/dist/* internal/web/dist -Recurse -Force` 替
 ## 手机飞牛 App 与远程访问
 
 2.0.2 正式版起，应用中心入口通过飞牛统一网关访问 `/app/com-bearhero-miair-plus/`，复用系统域名与 HTTPS，局域网仍可直接访问 18310。移动端使用底部导航，账号、日志、关于位于“更多”。NAS 文件授权能力需要 fnOS 1.2.0401+、飞牛 App 1.34.0+。网关接入及 iOS 真机复测说明见 [手机端排查记录](docs/FNOS-MOBILE.md)。
+
+## ☕ 支持与赞助
+
+**MiAir Plus** 是由作者利用业余时间持续维护的免费开源项目。如果这个工具让你家里的小爱音箱更好用，欢迎通过以下方式支持项目持续迭代：
+
+- ⭐ 给本仓库点一颗 **Star**，让更多飞牛 fnOS 与小爱音箱玩家发现它
+- 💬 分享使用体验、提交 Bug 反馈或参与 PR 贡献
+- ☕ 愿意的话，也可以请作者喝杯咖啡，为后续音箱兼容与长期维护添一份动力
+
+> 赞助完全自愿，量力随心；你的每一次使用、反馈与推荐，同样是对开源作者最大的鼓励。非常感谢！
+
+<div align="center">
+
+| 支付宝 | 微信支付 |
+| :---: | :---: |
+| <img src="docs/assets/donate/alipay.jpg" alt="支付宝自愿打赏二维码" width="220" /> | <img src="docs/assets/donate/wechat.png" alt="微信支付自愿打赏二维码" width="220" /> |
+
+</div>
