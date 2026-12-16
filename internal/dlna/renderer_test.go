@@ -169,22 +169,35 @@ func TestAirPlayAppliesSpeakerVolume(t *testing.T) {
 		f := &fakeController{}
 		r := rendererForTest(f)
 		r.volume = volume
-		if err := r.StartAirPlay(context.Background(), "http://192.168.1.2/live/test", "AirPlay 2"); err != nil {
+		if err := r.StartAirPlay(context.Background(), "http://192.168.1.2/live/test", "AirPlay/1.0"); err != nil {
 			t.Fatal(err)
 		}
 		if len(f.volumes) != 1 || f.volumes[0] != volume {
-			t.Fatalf("speaker volume not applied: %v", f.volumes)
+			t.Fatalf("classic AirPlay speaker volume not applied: %v", f.volumes)
 		}
 		r.Close()
 	}
 	f := &fakeController{}
 	r := rendererForTest(f)
 	r.mute = true
-	defer r.Close()
-	if err := r.StartAirPlay(context.Background(), "http://192.168.1.2/live/test", "AirPlay 2"); err != nil {
+	if err := r.StartAirPlay(context.Background(), "http://192.168.1.2/live/test", "AirPlay/1.0"); err != nil {
 		t.Fatal(err)
 	}
 	if len(f.volumes) != 1 || f.volumes[0] != 0 {
-		t.Fatal("explicit mute was lost")
+		t.Fatal("classic AirPlay explicit mute was lost")
+	}
+	r.Close()
+
+	// AirPlay 2 manages hardware volume via pvol changes and hard-mutes PCM, so
+	// reconnecting must not overwrite the speaker's current volume with cached r.volume.
+	f2 := &fakeController{}
+	r2 := rendererForTest(f2)
+	r2.volume = 4
+	defer r2.Close()
+	if err := r2.StartAirPlay(context.Background(), "http://192.168.1.2/live/test", "AirPlay 2"); err != nil {
+		t.Fatal(err)
+	}
+	if len(f2.volumes) != 0 {
+		t.Fatalf("AirPlay 2 StartAirPlay should preserve speaker volume, got %v", f2.volumes)
 	}
 }

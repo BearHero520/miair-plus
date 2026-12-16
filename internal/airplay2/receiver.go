@@ -82,14 +82,15 @@ var volumeSettleDelay = 120 * time.Millisecond
 
 // parseVolume converts Shairport Sync's ssnc/pvol payload
 // ("airplay_volume,volume,lowest_volume,highest_volume") into a 0-100 hardware
-// speaker volume, matching classic AirPlay's dB mapping.
+// speaker volume. Both -144 dB (explicit mute) and <= -30 dB (slider bottom)
+// map to 0 so muting from iOS Control Center actually silences the speaker.
 func parseVolume(payload string) (int, bool) {
 	first, _, _ := strings.Cut(strings.TrimSpace(payload), ",")
 	db, err := strconv.ParseFloat(strings.TrimSpace(first), 64)
 	if err != nil || math.IsNaN(db) || math.IsInf(db, 0) {
 		return 0, false
 	}
-	if db <= -144 {
+	if db <= -30 {
 		return 0, true
 	}
 	volume := int(math.Round((db + 30) * 100 / 30))
@@ -313,14 +314,20 @@ func (r *Receiver) bridge(ctx context.Context, o Options, pcm io.Reader, metadat
 	var playDone chan struct{}
 	var lastPCM time.Time
 	volumeCh := make(chan int, 1)
-	pushVolume := func(vol int) {
+	drainVolume := func() {
 		select {
 		case <-volumeCh:
 		default:
 		}
+	}
+	pushVolume := func(vol int) {
+		drainVolume()
 		volumeCh <- vol
 	}
 	ended := false
+	muted := false
+	hasVol := false
+	lastVol := 0
 	end := func() {
 		if decoder == nil {
 			return
@@ -330,6 +337,7 @@ func (r *Receiver) bridge(ctx context.Context, o Options, pcm io.Reader, metadat
 		live.Close()
 		unpublish()
 		<-playDone
+		drainVolume()
 		endCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		o.Target.EndAirPlay(endCtx)
 		cancel()
@@ -351,8 +359,18 @@ func (r *Receiver) bridge(ctx context.Context, o Options, pcm io.Reader, metadat
 				ended = false
 			}
 			if e[:8] == "ssncpvol" {
-				if vol, ok := parseVolume(e[8:]); ok {
-					pushVolume(vol)
+				raw := strings.TrimSpace(e[8:])
+				if vol, ok := parseVolume(raw); ok {
+					newMuted := vol == 0
+					if newMuted != muted {
+						muted = newMuted
+						log.Printf("AirPlay 2: 静音状态更新 muted=%v (pvol=%s)", muted, raw)
+					}
+					if !hasVol || vol != lastVol {
+						lastVol = vol
+						hasVol = true
+						pushVolume(vol)
+					}
 				}
 			}
 			if len(e) <= 2056 && decoder != nil && strings.HasPrefix(e, "core") {
@@ -395,15 +413,10 @@ func (r *Receiver) bridge(ctx context.Context, o Options, pcm io.Reader, metadat
 					case <-audioCtx.Done():
 						return
 					}
-					select {
-					case vol := <-volumeCh:
-						vCtx, vCancel := context.WithTimeout(audioCtx, 5*time.Second)
-						if err := o.Target.SetVolume(vCtx, vol); err != nil && audioCtx.Err() == nil {
-							log.Printf("AirPlay 2: 初始音箱音量同步失败: %v", err)
-						}
-						vCancel()
-					default:
-					}
+					// Ignore Shairport Sync's automatic session-start pvol replay so
+					// reconnecting preserves the speaker's current volume instead of
+					// clicking or snapping back to a stale low/muted volume.
+					drainVolume()
 					if audioCtx.Err() != nil {
 						return
 					}
@@ -443,6 +456,7 @@ func (r *Receiver) bridge(ctx context.Context, o Options, pcm io.Reader, metadat
 								}
 							}
 						}
+						log.Printf("AirPlay 2: 同步音箱音量 -> %d", vol)
 						vCtx, vCancel := context.WithTimeout(audioCtx, 5*time.Second)
 						if err := o.Target.SetVolume(vCtx, vol); err != nil && audioCtx.Err() == nil {
 							log.Printf("AirPlay 2: 音箱音量同步失败: %v", err)
@@ -450,6 +464,11 @@ func (r *Receiver) bridge(ctx context.Context, o Options, pcm io.Reader, metadat
 						vCancel()
 					}
 				}()
+			}
+			// Hard-mute PCM whenever AirPlay volume is 0 so speakers with a non-zero
+			// minimum hardware volume (e.g. clamped to 4) still go completely silent.
+			if muted {
+				clear(b)
 			}
 			if e := decoder.WritePacket(b); e != nil {
 				if ctx.Err() == nil {

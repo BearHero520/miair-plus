@@ -1,5 +1,5 @@
 appname=com.bearhero.miair-plus
-version=2.1.4
+version=2.1.5
 display_name=MiAir Plus
 desc=小爱音箱 DLNA / AirPlay 音乐投送与自定义音乐闹钟。支持音乐上传、NAS 选曲、工作日与节假日规则，内置 FFmpeg，x86_64 / ARM64 通用。AirPlay 2 为预览功能。
 platform=all
@@ -14,4 +14,4 @@ checkport=true
 ctl_stop=true
 disable_authorization_path=false
 micro_app=true
-changelog=修复 AirPlay 2 调音量延迟 20 秒且缓慢爬升的问题（改为直接同步小爱硬件音量并合并快速拖动事件，同时优化实时音频流起播延迟）；包含 Shairport Sync 5.8.3-dev（Apple Home 封面与控制）及新版总览页。
+changelog=修复 AirPlay 2 两项音量问题：1) 手机控制中心拉到静音（-30 dB / -144 dB）时同步清空 PCM 音频流，彻底静音不再受小爱硬件最低音量 4 限制；2) 断开重连播放不再下发旧音量覆盖音箱当前音量，消除重连自动掉回 4 及音量按键提示音。

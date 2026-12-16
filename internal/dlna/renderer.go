@@ -398,11 +398,14 @@ func (r *Renderer) StartAirPlay(ctx context.Context, stream, client string) erro
 		if err := r.controller.Play(ctx, s, stream); err != nil {
 			return err
 		}
-		// AirPlay 2 adjusts PCM gain, not the Xiaomi speaker's hardware volume.
-		// Apply the selected volume just as DLNA does; otherwise a previously
-		// silent speaker stays silent even while receiving valid audio.
-		if err := r.controller.Volume(ctx, s, volume); err != nil {
-			diagnostics.Event("warn", "AirPlay", "播放指令已发送，但音箱音量设置失败", map[string]string{"音箱": s.DisplayName(), "原因": err.Error()})
+		// AirPlay 2 syncs hardware volume on explicit slider changes and hard-mutes
+		// PCM when muted, so avoid overwriting the speaker's current volume on every
+		// start/reconnect (which causes a button-click chime and can snap back to a
+		// stale cached volume).
+		if client != "AirPlay 2" {
+			if err := r.controller.Volume(ctx, s, volume); err != nil {
+				diagnostics.Event("warn", "AirPlay", "播放指令已发送，但音箱音量设置失败", map[string]string{"音箱": s.DisplayName(), "原因": err.Error()})
+			}
 		}
 		return nil
 	}, func() {

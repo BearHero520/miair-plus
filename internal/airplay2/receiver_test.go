@@ -1,9 +1,12 @@
 package airplay2
 
 import (
+	"bytes"
 	"context"
 	"io"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -51,7 +54,8 @@ func TestParseVolume(t *testing.T) {
 		ok      bool
 	}{
 		{"-144.00,0.00,0.00,0.00", 0, true},
-		{"-30.00,0.00,0.00,0.00", 1, true},
+		{"-30.00,0.00,0.00,0.00", 0, true},
+		{"-29.70,0.00,0.00,0.00", 1, true},
 		{"-15.00,0.00,0.00,0.00", 50, true},
 		{"0.00,0.00,0.00,0.00", 100, true},
 		{"bad", 0, false},
@@ -186,8 +190,8 @@ func TestBridgeSyncsAndCoalescesHardwareVolume(t *testing.T) {
 		case <-time.After(15 * time.Millisecond):
 		}
 	}
-	// Mute should map -144 dB to 0.
-	_, _ = c.Write([]byte("ssncpvol-144.00,0.00,0.00,0.00"))
+	// Slider bottom (-30 dB) should map to 0 (mute).
+	_, _ = c.Write([]byte("ssncpvol-30.00,0.00,0.00,0.00"))
 	deadline = time.After(2 * time.Second)
 	for {
 		vols := target.volumeSnapshot()
@@ -200,11 +204,137 @@ func TestBridgeSyncsAndCoalescesHardwareVolume(t *testing.T) {
 		case <-time.After(15 * time.Millisecond):
 		}
 	}
+	beforeReconnect := len(target.volumeSnapshot())
+	// Disconnect and reconnect with a replayed startup pvol: should NOT push SetVolume.
+	_, _ = c.Write([]byte("ssncpend"))
+	deadline = time.After(5 * time.Second)
+	for target.ends.Load() == 0 {
+		select {
+		case <-deadline:
+			t.Fatal("first session did not end")
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	_, _ = c.Write([]byte("ssncpbeg"))
+	_, _ = c.Write([]byte("ssncpvol-28.80,0.00,0.00,0.00"))
+	time.Sleep(20 * time.Millisecond)
+	go func() { b := make([]byte, 176400); _, _ = writer.Write(b) }()
+	deadline = time.After(5 * time.Second)
+	for target.starts.Load() < 2 {
+		select {
+		case <-deadline:
+			t.Fatal("reconnected session did not start")
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	time.Sleep(120 * time.Millisecond)
+	if vols := target.volumeSnapshot(); len(vols) != beforeReconnect {
+		t.Fatalf("reconnect unexpectedly overwrote speaker volume: before=%d after=%v", beforeReconnect, vols)
+	}
 	cancel()
 	select {
 	case <-done:
 	case <-time.After(5 * time.Second):
 		t.Fatal("bridge did not exit cleanly")
+	}
+}
+
+func TestBridgeHardMutesPCM(t *testing.T) {
+	ff := os.Getenv("TEST_FFMPEG")
+	if ff == "" {
+		ff, _ = exec.LookPath("ffmpeg")
+	}
+	if ff == "" {
+		t.Skip("FFmpeg unavailable")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	r := &Receiver{cancel: cancel, done: make(chan struct{})}
+	reader, writer := io.Pipe()
+	defer writer.Close()
+	udp, e := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if e != nil {
+		t.Fatal(e)
+	}
+	target := &testTarget{}
+	var capturedMu sync.Mutex
+	var captured []byte
+	var streamDone sync.WaitGroup
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		r.bridge(ctx, Options{FFmpeg: ff, Target: target, Publish: func(live *media.Live) (string, func()) {
+			streamDone.Add(1)
+			go func() {
+				defer streamDone.Done()
+				rec := httptest.NewRecorder()
+				req := httptest.NewRequest(http.MethodGet, "/live", nil)
+				live.ServeHTTP(rec, req)
+				capturedMu.Lock()
+				captured = append([]byte(nil), rec.Body.Bytes()...)
+				capturedMu.Unlock()
+			}()
+			return "http://test/live", func() {}
+		}}, reader, udp)
+	}()
+	c, e := net.DialUDP("udp4", nil, udp.LocalAddr().(*net.UDPAddr))
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer c.Close()
+	_, _ = c.Write([]byte("ssncpvol-30.00,0.00,0.00,0.00"))
+	time.Sleep(30 * time.Millisecond)
+	// Feed loud non-zero PCM tone while muted; bridge must zero it before encoding.
+	go func() {
+		tone := make([]byte, 176400)
+		for i := 0; i < len(tone); i += 4 {
+			var v int16 = 16000
+			if (i/64)%2 == 1 {
+				v = -16000
+			}
+			tone[i] = byte(v)
+			tone[i+1] = byte(v >> 8)
+			tone[i+2] = byte(v)
+			tone[i+3] = byte(v >> 8)
+		}
+		_, _ = writer.Write(tone)
+	}()
+	deadline := time.After(5 * time.Second)
+	for target.starts.Load() == 0 {
+		select {
+		case <-deadline:
+			t.Fatal("muted audio did not start")
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	time.Sleep(150 * time.Millisecond)
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("bridge did not exit cleanly")
+	}
+	streamDone.Wait()
+	capturedMu.Lock()
+	mp3Bytes := append([]byte(nil), captured...)
+	capturedMu.Unlock()
+	if len(mp3Bytes) == 0 {
+		t.Fatal("expected MP3 bytes from muted stream")
+	}
+	cmd := exec.Command(ff, "-v", "error", "-f", "mp3", "-i", "pipe:0", "-f", "s16le", "pipe:1")
+	cmd.Stdin = bytes.NewReader(mp3Bytes)
+	pcmOut, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("decode captured mp3: %v", err)
+	}
+	if len(pcmOut) < 4 {
+		t.Fatalf("expected decoded pcm samples, got %d bytes", len(pcmOut))
+	}
+	for i := 0; i+1 < len(pcmOut); i += 2 {
+		s := int16(pcmOut[i]) | int16(pcmOut[i+1])<<8
+		if s < -16 || s > 16 {
+			t.Fatalf("muted stream leaked audible sample %d at byte %d", s, i)
+		}
 	}
 }
 
