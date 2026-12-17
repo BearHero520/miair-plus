@@ -25,6 +25,11 @@ sh "$ROOT/packaging/fpk/cmd/main" status
 [ "$(stat -c %U "$TRIM_PKGVAR/data/miair-plus.json")" = nobody ]
 [ "$(stat -c %a "$TRIM_PKGVAR/data/miair-plus.json")" = 600 ]
 curl -fsS http://127.0.0.1:18310/ >/dev/null
+# Ensure 18310/TCP (0x4786) is never bound on IPv6 by default.
+if [ -r /proc/net/tcp6 ] && grep -qi ':4786 ' /proc/net/tcp6; then
+  echo 'Management port 18310 unexpectedly bound on IPv6' >&2
+  exit 1
+fi
 test -S "$TRIM_APPDEST/app.sock"
 curl -fsS --unix-socket "$TRIM_APPDEST/app.sock" http://localhost/app/com-bearhero-miair-plus/ | grep -q '<base href="/app/com-bearhero-miair-plus/"'
 sh "$ROOT/packaging/fpk/cmd/main" stop

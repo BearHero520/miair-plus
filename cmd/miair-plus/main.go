@@ -23,9 +23,25 @@ func main() {
 		os.Exit(1)
 	}
 }
+func listenManagement(addr string) (net.Listener, error) {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return nil, fmt.Errorf("invalid listen address %q: %w", addr, err)
+	}
+	// Default empty host (e.g. ":18310") to IPv4-only so the management port
+	// never listens on public IPv6 unless an IPv6 address is explicitly specified.
+	if host == "" {
+		return net.Listen("tcp4", net.JoinHostPort("0.0.0.0", port))
+	}
+	if ip := net.ParseIP(host); ip != nil && ip.To4() == nil {
+		return net.Listen("tcp6", addr)
+	}
+	return net.Listen("tcp4", addr)
+}
+
 func run() error {
 	data := flag.String("data", "data", "private data directory")
-	listen := flag.String("listen", ":18310", "management listen address")
+	listen := flag.String("listen", "0.0.0.0:18310", "management listen address (IPv4-only by default)")
 	gatewaySocket := flag.String("gateway-socket", "", "fnOS gateway Unix socket path")
 	noDiscovery := flag.Bool("no-discovery", false, "disable multicast advertising for development")
 	version := flag.Bool("version", false, "print version")
@@ -55,6 +71,13 @@ func run() error {
 	log.SetOutput(api)
 	go manager.Run()
 	go client.Maintain(ctx)
+	httpListener, err := listenManagement(*listen)
+	if err != nil {
+		cancel()
+		manager.Close()
+		return err
+	}
+	defer httpListener.Close()
 	httpServer := &http.Server{Addr: *listen, Handler: api.Handler(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 32768}
 	done := make(chan error, 2)
 	var gatewayServer *http.Server
@@ -66,8 +89,8 @@ func run() error {
 	}
 	defer httpServer.Close()
 	go func() {
-		log.Printf("MiAir Plus %s · Go · %s", server.Version, *listen)
-		done <- httpServer.ListenAndServe()
+		log.Printf("MiAir Plus %s · Go · %s", server.Version, httpListener.Addr().String())
+		done <- httpServer.Serve(httpListener)
 	}()
 	select {
 	case <-ctx.Done():
