@@ -17,6 +17,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 )
 
@@ -179,6 +180,80 @@ func copyTreeWithExec(source, target string, execFiles bool) error {
 		}
 		return os.WriteFile(dest, b, mode)
 	})
+}
+
+// copyRuntimeLibsDedup copies runtime shared libraries while omitting byte-identical
+// minor-version duplicates (e.g. libavcodec.so.62.28.100 when identical libavcodec.so.62
+// is already present as the ELF DT_NEEDED SONAME).
+func copyRuntimeLibsDedup(source, target string) error {
+	type libFile struct {
+		rel  string
+		dir  string
+		base string
+		sum  [32]byte
+		data []byte
+	}
+	var files []libFile
+	if err := filepath.WalkDir(source, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, _ := filepath.Rel(source, path)
+		dest := filepath.Join(target, rel)
+		if d.IsDir() {
+			return os.MkdirAll(dest, 0755)
+		}
+		b, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		files = append(files, libFile{
+			rel:  rel,
+			dir:  filepath.Dir(rel),
+			base: filepath.Base(rel),
+			sum:  sha256.Sum256(b),
+			data: b,
+		})
+		return nil
+	}); err != nil {
+		return err
+	}
+	// Sort shorter names first within each directory so SONAME (*.so.<major>) precedes
+	// longer versioned duplicates (*.so.<major>.<minor>.<patch>).
+	sort.Slice(files, func(i, j int) bool {
+		if files[i].dir != files[j].dir {
+			return files[i].dir < files[j].dir
+		}
+		if len(files[i].base) != len(files[j].base) {
+			return len(files[i].base) < len(files[j].base)
+		}
+		return files[i].base < files[j].base
+	})
+	type dedupKey struct {
+		dir string
+		sum [32]byte
+	}
+	kept := map[dedupKey][]string{}
+	for _, f := range files {
+		key := dedupKey{dir: f.dir, sum: f.sum}
+		duplicateVersioned := false
+		if strings.Contains(f.base, ".so.") {
+			for _, existing := range kept[key] {
+				if strings.HasPrefix(f.base, existing+".") {
+					duplicateVersioned = true
+					break
+				}
+			}
+		}
+		if duplicateVersioned {
+			continue
+		}
+		kept[key] = append(kept[key], f.base)
+		if err := os.WriteFile(filepath.Join(target, f.rel), f.data, 0644); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 func sourceArchive(root, target string) error {
 	f, err := os.Create(target)
@@ -442,7 +517,14 @@ func build(opts buildOptions) error {
 				return err
 			}
 			for _, dir := range []string{"bin", "lib", "licenses"} {
-				if err = copyTreeWithExec(filepath.Join(runtimeSource, dir), filepath.Join(stage, "app/runtime", arch, dir), dir == "bin"); err != nil {
+				srcDir := filepath.Join(runtimeSource, dir)
+				dstDir := filepath.Join(stage, "app/runtime", arch, dir)
+				if dir == "lib" {
+					err = copyRuntimeLibsDedup(srcDir, dstDir)
+				} else {
+					err = copyTreeWithExec(srcDir, dstDir, dir == "bin")
+				}
+				if err != nil {
 					return err
 				}
 			}

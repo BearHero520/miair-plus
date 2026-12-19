@@ -77,7 +77,7 @@ func (r *Renderer) Poll(ctx context.Context) {
 		}
 		wasPlaying := r.state == "PLAYING"
 		atEnd := r.duration > 0 && r.positionLocked() >= r.duration-2
-		advance := wasPlaying && state == "STOPPED" && atEnd && r.nextURI != "" && !r.airplay
+		advance := wasPlaying && state == "STOPPED" && atEnd && r.nextURI != "" && !r.airplay && !r.groupFollower
 		if state != r.state {
 			r.position = r.positionLocked()
 			r.state = state

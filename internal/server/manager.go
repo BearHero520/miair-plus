@@ -57,6 +57,18 @@ type Manager struct {
 	analyzer    *media.Analyzer
 	aiEngine    *ai.Engine
 	ttsClips    map[string]ttsClip
+	sleepMu     sync.Mutex
+	sleepEnd    time.Time
+	sleepMins   int
+	sleepGen    uint64
+	sleepTimer  *time.Timer
+}
+
+type SleepTimerState struct {
+	Active           bool   `json:"active"`
+	EndsAt           string `json:"ends_at,omitempty"`
+	RemainingSeconds int    `json:"remaining_seconds"`
+	DurationMinutes  int    `json:"duration_minutes"`
 }
 
 func NewManager(ctx context.Context, store *config.Store, client *xiaomi.Client, noDiscovery bool) *Manager {
@@ -99,9 +111,306 @@ func (m *Manager) AudioProcess() media.AudioProcess {
 	s := m.store.Snapshot()
 	return media.NormalizeAudioProcess(media.AudioProcess{
 		EQPreset: s.AudioEQPreset,
+		EQBands:  s.AudioEQBands,
 		Loudness: s.AudioLoudness,
 		Bitrate:  s.AudioBitrate,
 	})
+}
+
+func (m *Manager) MultiRoom() config.MultiRoomConfig {
+	s := m.store.Snapshot()
+	speakers := make([]string, 0, len(s.MultiRoom.Speakers))
+	seen := map[string]bool{}
+	for _, did := range s.MultiRoom.Speakers {
+		if sp, ok := s.Speakers[did]; ok && sp.Enabled && !seen[did] {
+			seen[did] = true
+			speakers = append(speakers, did)
+		}
+	}
+	return config.MultiRoomConfig{
+		Enabled:  s.MultiRoom.Enabled,
+		Speakers: speakers,
+	}
+}
+
+func (m *Manager) multiRoomPeers(selfDID string) []*dlna.Renderer {
+	mr := m.MultiRoom()
+	if !mr.Enabled || len(mr.Speakers) < 2 {
+		return nil
+	}
+	inGroup := false
+	for _, did := range mr.Speakers {
+		if did == selfDID {
+			inGroup = true
+			break
+		}
+	}
+	if !inGroup {
+		return nil
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	peers := make([]*dlna.Renderer, 0, len(mr.Speakers)-1)
+	for _, did := range mr.Speakers {
+		if did == selfDID {
+			continue
+		}
+		if r := m.renderers[did]; r != nil {
+			peers = append(peers, r)
+		}
+	}
+	return peers
+}
+
+// SyncMultiRoom live-joins newly added members to an already-playing stream and stops removed followers.
+func (m *Manager) SyncMultiRoom() {
+	mr := m.MultiRoom()
+	selected := map[string]bool{}
+	for _, did := range mr.Speakers {
+		selected[did] = true
+	}
+
+	m.mu.RLock()
+	all := make(map[string]*dlna.Renderer, len(m.renderers))
+	for did, r := range m.renderers {
+		all[did] = r
+	}
+	m.mu.RUnlock()
+
+	ctx, cancel := context.WithTimeout(m.ctx, 15*time.Second)
+	defer cancel()
+
+	// Stop follower renderers that are no longer part of an active multi-room group.
+	var wg sync.WaitGroup
+	for did, r := range all {
+		info := r.ActivePlayback()
+		if info.Follower && (!mr.Enabled || !selected[did]) {
+			wg.Add(1)
+			go func(pr *dlna.Renderer) {
+				defer wg.Done()
+				_ = pr.StopAsPeer(ctx)
+			}(r)
+		}
+	}
+
+	if !mr.Enabled || len(mr.Speakers) < 2 {
+		wg.Wait()
+		return
+	}
+
+	// Find an active playback source among the selected speakers to live-join idle members.
+	var source *dlna.Renderer
+	var sourceInfo dlna.PlaybackInfo
+	for _, did := range mr.Speakers {
+		r := all[did]
+		if r == nil {
+			continue
+		}
+		info := r.ActivePlayback()
+		if !info.Playing {
+			continue
+		}
+		if source == nil || (!info.Follower && sourceInfo.Follower) {
+			source = r
+			sourceInfo = info
+		}
+	}
+	if source == nil {
+		wg.Wait()
+		return
+	}
+
+	for _, did := range mr.Speakers {
+		r := all[did]
+		if r == nil || r == source {
+			continue
+		}
+		info := r.ActivePlayback()
+		if info.Playing {
+			continue
+		}
+		wg.Add(1)
+		go func(pr *dlna.Renderer) {
+			defer wg.Done()
+			if sourceInfo.AirPlay && sourceInfo.AirPlayStream != "" {
+				if err := pr.StartAirPlayAsPeer(ctx, sourceInfo.AirPlayStream, sourceInfo.AirPlayClient); err != nil {
+					diagnostics.Event("warn", "全屋播放", "加入当前 AirPlay 播放失败", map[string]string{"音箱": pr.Config().DisplayName(), "原因": err.Error()})
+					return
+				}
+				pr.MetadataAsPeer(sourceInfo.Title, sourceInfo.Artist)
+			} else if sourceInfo.URI != "" {
+				if err := pr.PlayURIAsPeer(ctx, sourceInfo.URI, sourceInfo.Metadata, ""); err != nil {
+					diagnostics.Event("warn", "全屋播放", "加入当前 DLNA 播放失败", map[string]string{"音箱": pr.Config().DisplayName(), "原因": err.Error()})
+				}
+			}
+		}(r)
+	}
+	wg.Wait()
+}
+
+// StopMultiRoom stops every speaker currently selected in the whole-home group.
+func (m *Manager) StopMultiRoom(ctx context.Context) int {
+	mr := m.MultiRoom()
+	m.mu.RLock()
+	targets := make([]*dlna.Renderer, 0, len(mr.Speakers))
+	for _, did := range mr.Speakers {
+		if r := m.renderers[did]; r != nil {
+			targets = append(targets, r)
+		}
+	}
+	m.mu.RUnlock()
+	var wg sync.WaitGroup
+	for _, r := range targets {
+		wg.Add(1)
+		go func(pr *dlna.Renderer) {
+			defer wg.Done()
+			_ = pr.StopAsPeer(ctx)
+		}(r)
+	}
+	wg.Wait()
+	return len(targets)
+}
+
+// SetSpeakerVolume adjusts a single speaker's volume independently without overriding other multi-room members.
+func (m *Manager) SetSpeakerVolume(ctx context.Context, did string, volume int) (string, error) {
+	if volume < 0 || volume > 100 {
+		return "", fmt.Errorf("音量范围为 0–100")
+	}
+	m.mu.RLock()
+	r := m.renderers[did]
+	m.mu.RUnlock()
+	if r != nil {
+		return r.Config().DisplayName(), r.SetVolumeAsPeer(ctx, volume)
+	}
+	sp, ok := m.store.Snapshot().Speakers[did]
+	if !ok {
+		return "", fmt.Errorf("音箱不存在")
+	}
+	return sp.DisplayName(), m.client.Volume(ctx, sp, volume)
+}
+
+// ControlSpeaker dispatches play/pause/stop on a speaker (automatically mirroring whole-home peers when active).
+func (m *Manager) ControlSpeaker(ctx context.Context, did, action string) (string, error) {
+	m.mu.RLock()
+	var r *dlna.Renderer
+	if did != "" {
+		r = m.renderers[did]
+	} else {
+		for _, cand := range m.renderers {
+			st := cand.Snapshot().State
+			if st == "PLAYING" || st == "PAUSED_PLAYBACK" {
+				r = cand
+				break
+			}
+		}
+	}
+	m.mu.RUnlock()
+	if r == nil {
+		return "", fmt.Errorf("未找到可控制的音箱")
+	}
+	name := r.Config().DisplayName()
+	switch action {
+	case "play":
+		return name, r.Play(ctx)
+	case "pause":
+		return name, r.Pause(ctx)
+	case "stop":
+		return name, r.Stop(ctx)
+	default:
+		return name, fmt.Errorf("不支持的播放控制动作")
+	}
+}
+
+// StopAllPlaying stops every active or paused renderer concurrently.
+func (m *Manager) StopAllPlaying(ctx context.Context) int {
+	m.mu.RLock()
+	targets := make([]*dlna.Renderer, 0, len(m.renderers))
+	for _, r := range m.renderers {
+		st := r.Snapshot().State
+		if st == "PLAYING" || st == "PAUSED_PLAYBACK" {
+			targets = append(targets, r)
+		}
+	}
+	m.mu.RUnlock()
+	var wg sync.WaitGroup
+	for _, r := range targets {
+		wg.Add(1)
+		go func(pr *dlna.Renderer) {
+			defer wg.Done()
+			_ = pr.StopAsPeer(ctx)
+		}(r)
+	}
+	wg.Wait()
+	return len(targets)
+}
+
+// SleepTimer returns the live countdown state of the whole-system sleep timer.
+func (m *Manager) SleepTimer() SleepTimerState {
+	m.sleepMu.Lock()
+	defer m.sleepMu.Unlock()
+	if m.sleepEnd.IsZero() {
+		return SleepTimerState{}
+	}
+	rem := int(time.Until(m.sleepEnd).Seconds() + 0.5)
+	if rem <= 0 {
+		m.sleepEnd = time.Time{}
+		m.sleepMins = 0
+		return SleepTimerState{}
+	}
+	return SleepTimerState{
+		Active:           true,
+		EndsAt:           m.sleepEnd.UTC().Format(time.RFC3339),
+		RemainingSeconds: rem,
+		DurationMinutes:  m.sleepMins,
+	}
+}
+
+// SetSleepTimer configures or cancels the auto-stop sleep timer (minutes <= 0 cancels).
+func (m *Manager) SetSleepTimer(minutes int) SleepTimerState {
+	m.sleepMu.Lock()
+	if m.sleepTimer != nil {
+		m.sleepTimer.Stop()
+		m.sleepTimer = nil
+	}
+	m.sleepGen++
+	gen := m.sleepGen
+	if minutes <= 0 {
+		m.sleepEnd = time.Time{}
+		m.sleepMins = 0
+		m.sleepMu.Unlock()
+		diagnostics.Event("info", "系统", "睡眠定时已取消", nil)
+		return SleepTimerState{}
+	}
+	if minutes > 240 {
+		minutes = 240
+	}
+	dur := time.Duration(minutes) * time.Minute
+	m.sleepEnd = time.Now().Add(dur)
+	m.sleepMins = minutes
+	m.sleepTimer = time.AfterFunc(dur, func() {
+		m.sleepMu.Lock()
+		if m.sleepGen != gen {
+			m.sleepMu.Unlock()
+			return
+		}
+		m.sleepEnd = time.Time{}
+		m.sleepMins = 0
+		m.sleepTimer = nil
+		m.sleepMu.Unlock()
+		ctx, cancel := context.WithTimeout(m.ctx, 15*time.Second)
+		defer cancel()
+		stopped := m.StopAllPlaying(ctx)
+		diagnostics.Event("info", "系统", "睡眠定时已到期，已自动停止播放", map[string]string{"停止音箱数": fmt.Sprintf("%d", stopped)})
+	})
+	state := SleepTimerState{
+		Active:           true,
+		EndsAt:           m.sleepEnd.UTC().Format(time.RFC3339),
+		RemainingSeconds: int(dur.Seconds()),
+		DurationMinutes:  minutes,
+	}
+	m.sleepMu.Unlock()
+	diagnostics.Event("info", "系统", "睡眠定时已开启", map[string]string{"时长": fmt.Sprintf("%d 分钟", minutes)})
+	return state
 }
 
 func (m *Manager) Visualizer() media.VisualizerFrame {
@@ -293,6 +602,7 @@ func (m *Manager) Apply() error {
 			r = dlna.NewRenderer(m.ctx, sp, m.client, m.proxy, state.DefaultVolume)
 			r.Notify = func() { m.events.Changed(r) }
 			r.Transcode = m.seekURL
+			r.GroupPeers = m.multiRoomPeers
 			go r.Poll(m.ctx)
 			m.mu.Lock()
 			m.renderers[did] = r
@@ -484,4 +794,17 @@ func (m *Manager) AirPlay2Info() (bool, string) {
 	}
 	return m.ap2Running, m.ap2Error
 }
-func (m *Manager) Close() { m.applyMu.Lock(); defer m.applyMu.Unlock(); m.closed = true; m.stop() }
+func (m *Manager) Close() {
+	m.sleepMu.Lock()
+	if m.sleepTimer != nil {
+		m.sleepTimer.Stop()
+		m.sleepTimer = nil
+	}
+	m.sleepEnd = time.Time{}
+	m.sleepMins = 0
+	m.sleepMu.Unlock()
+	m.applyMu.Lock()
+	defer m.applyMu.Unlock()
+	m.closed = true
+	m.stop()
+}

@@ -12,6 +12,7 @@ export interface SpeakerStatus {
   current_uri: string
   airplay_active: boolean
   airplay_client: string
+  volume?: number
   name_sync?: "idle" | "pending" | "synced" | "failed"
   name_sync_error?: string
 }
@@ -42,5 +43,17 @@ export async function setCompatibilityMode(did: string, value: boolean) {
   const { data } = await http.post('/settings', {
     speakers: { [did]: { compatibility_mode: value } },
   })
+  return data
+}
+
+// 单独调节某台音箱的音量（0-100），不干扰全屋其他房间音量
+export async function setSpeakerVolume(did: string, volume: number) {
+  const { data } = await http.post(`/speakers/${did}/volume`, { volume })
+  return data
+}
+
+// 快捷控制音箱播放状态（play / pause / stop），全屋开启时自动联动成员
+export async function controlSpeaker(did: string, action: 'play' | 'pause' | 'stop') {
+  const { data } = await http.post(`/speakers/${did}/control`, { action })
   return data
 }

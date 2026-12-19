@@ -38,6 +38,7 @@ const props = defineProps<{
   playing: boolean
   dark: boolean
   eqPreset?: string
+  eqBands?: number[]
 }>()
 
 type VizMode = 'bars' | 'wave' | 'radial'
@@ -117,7 +118,7 @@ function resizeCanvas() {
   if (ctx) ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
 }
 
-function eqShapeGain(i: number, total: number, preset: string): number {
+function eqShapeGain(i: number, total: number, preset: string, bands?: number[]): number {
   const x = i / Math.max(1, total - 1)
   switch (preset) {
     case 'bass':
@@ -128,6 +129,14 @@ function eqShapeGain(i: number, total: number, preset: string): number {
       return x > 0.55 ? 1.22 : 0.94
     case 'night':
       return 0.82
+    case 'custom': {
+      if (!bands || bands.length < 5) return 1
+      const pos = x * 4
+      const idx = Math.min(3, Math.floor(pos))
+      const frac = pos - idx
+      const db = bands[idx] + (bands[idx + 1] - bands[idx]) * frac
+      return Math.max(0.65, Math.min(1.42, 1 + db * 0.032))
+    }
     default:
       return 1
   }
@@ -474,12 +483,12 @@ function drawFrame(nowMs: number) {
     let target = 0.05
     if (live?.active && live.bars?.length) {
       const idx = Math.min(live.bars.length - 1, Math.floor((i * live.bars.length) / BAR_COUNT))
-      target = Math.max(0.04, Math.min(1, live.bars[idx] * eqShapeGain(i, BAR_COUNT, preset)))
+      target = Math.max(0.04, Math.min(1, live.bars[idx] * eqShapeGain(i, BAR_COUNT, preset, props.eqBands)))
     } else if (props.playing) {
       const phase = reduced ? 0 : t * 3.1
       const env = 0.42 + 0.34 * Math.sin(i * 0.46 + phase) * Math.cos(i * 0.21 - phase * 0.65)
       const harmonic = 0.14 * Math.sin(i * 0.92 - phase * 1.4)
-      target = Math.max(0.08, Math.min(0.92, (env + harmonic) * eqShapeGain(i, BAR_COUNT, preset)))
+      target = Math.max(0.08, Math.min(0.92, (env + harmonic) * eqShapeGain(i, BAR_COUNT, preset, props.eqBands)))
     } else {
       const idlePhase = reduced ? 0 : t * 1.15
       target = 0.055 + 0.03 * Math.sin(i * 0.35 + idlePhase)

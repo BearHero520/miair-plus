@@ -20,6 +20,8 @@ export interface AIEngineStatus {
   speaker_name?: string
   last_poll?: string
   last_error?: string
+  last_heard_query?: string
+  last_heard_time?: string
   trigger_count: number
   keep_alive_active?: boolean
   keep_alive_until?: string
@@ -83,6 +85,8 @@ export interface ChatMessage {
 }
 
 export interface StreamEvent {
+  status?: string
+  model?: string
   delta?: string
   reasoning?: string
   done?: boolean
@@ -166,25 +170,36 @@ export async function streamAIChat(
   const decoder = new TextDecoder()
   let buffer = ''
 
+  const dispatchBlock = (block: string) => {
+    const dataLines = block
+      .split('\n')
+      .map((l) => l.trim())
+      .filter((l) => l.startsWith('data:'))
+      .map((l) => l.slice(5).trim())
+    if (!dataLines.length) return
+    const raw = dataLines.join('\n')
+    if (!raw || raw === '[DONE]') return
+    try {
+      onEvent(JSON.parse(raw) as StreamEvent)
+    } catch {
+      /* ignore malformed SSE chunk */
+    }
+  }
+
   while (true) {
     const { value, done } = await reader.read()
     if (done) break
-    buffer += decoder.decode(value, { stream: true })
+    buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, '\n')
     const parts = buffer.split('\n\n')
     buffer = parts.pop() || ''
     for (const part of parts) {
-      const line = part
-        .split('\n')
-        .map((l) => l.trim())
-        .find((l) => l.startsWith('data:'))
-      if (!line) continue
-      const raw = line.slice(5).trim()
-      if (!raw || raw === '[DONE]') continue
-      try {
-        onEvent(JSON.parse(raw) as StreamEvent)
-      } catch {
-        /* ignore malformed SSE chunk */
-      }
+      dispatchBlock(part)
+    }
+  }
+  buffer += decoder.decode().replace(/\r\n/g, '\n')
+  if (buffer.trim()) {
+    for (const part of buffer.split('\n\n')) {
+      dispatchBlock(part)
     }
   }
 }

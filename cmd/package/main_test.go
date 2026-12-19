@@ -168,3 +168,44 @@ func TestVerifyRuntimeRejectsStaleBuild(t *testing.T) {
 		t.Fatalf("expected missing --with-mrp-relay error, got: %v", err)
 	}
 }
+
+func TestCopyRuntimeLibsDedup(t *testing.T) {
+	src := t.TempDir()
+	dst := t.TempDir()
+	sameBytes := []byte("ELF-shared-ffmpeg-codec-bytes")
+	diffBytes := []byte("ELF-different-library-bytes")
+	otherSame := []byte("ELF-shared-ffmpeg-codec-bytes")
+	files := map[string][]byte{
+		"libavcodec.so.62":        sameBytes,
+		"libavcodec.so.62.28.100": sameBytes,
+		"libavutil.so.60":         diffBytes,
+		"libavutil.so.60.26.100":  []byte("ELF-distinct-patch-bytes"),
+		"libother.so.1":           otherSame,
+	}
+	for name, content := range files {
+		if err := os.WriteFile(filepath.Join(src, name), content, 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := copyRuntimeLibsDedup(src, dst); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := os.ReadDir(dst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]bool{}
+	for _, e := range entries {
+		got[e.Name()] = true
+	}
+	// Identical minor-version duplicate must be omitted.
+	if got["libavcodec.so.62.28.100"] {
+		t.Fatalf("expected identical versioned duplicate to be skipped, got %v", got)
+	}
+	// SONAME, non-identical versioned file, and unrelated library must all be preserved.
+	for _, want := range []string{"libavcodec.so.62", "libavutil.so.60", "libavutil.so.60.26.100", "libother.so.1"} {
+		if !got[want] {
+			t.Fatalf("expected %s to be preserved, got %v", want, got)
+		}
+	}
+}

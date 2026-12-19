@@ -139,10 +139,11 @@ func fragment(seq uint32, timestamp uint64, duration uint32, payload []byte) []b
 }
 
 type DecoderOptions struct {
-	Process    media.AudioProcess
-	Analyzer   *media.Analyzer
-	SpeakerDID string
-	Source     string
+	Process     media.AudioProcess
+	ProcessFunc func() media.AudioProcess
+	Analyzer    *media.Analyzer
+	SpeakerDID  string
+	Source      string
 }
 
 type Decoder struct {
@@ -154,6 +155,8 @@ type Decoder struct {
 	timestamp  uint64
 	sdp        SDP
 	analyzer   *media.Analyzer
+	dsp        *media.DSPProcessor
+	procFn     func() media.AudioProcess
 	speakerDID string
 	source     string
 	err        error
@@ -167,19 +170,156 @@ func NewDecoderWithOptions(ctx context.Context, ffmpeg string, s SDP, output io.
 	if ffmpeg == "" {
 		return nil, errors.New("AirPlay requires FFmpeg")
 	}
-	proc := media.NormalizeAudioProcess(opt.Process)
+	proc := opt.Process
+	if opt.ProcessFunc != nil {
+		proc = opt.ProcessFunc()
+	}
+	proc = media.NormalizeAudioProcess(proc)
+	rate := s.Rate
+	if rate <= 0 {
+		rate = 44100
+	}
+	channels := s.Channels
+	if channels < 1 || channels > 2 {
+		channels = 2
+	}
+	source := opt.Source
+	if source == "" {
+		source = "airplay"
+	}
+	dsp := media.NewDSPProcessor(rate, channels, proc)
 	ctx, cancel := context.WithCancel(ctx)
+
+	// For ALAC streams when live PCM analysis or Go DSP is active, run a clean 2-stage
+	// PCM bridge using only codecs/muxers guaranteed in bundled minimal FFmpeg (no -af filters).
+	if s.Codec == "AppleLossless" && (opt.Analyzer != nil || opt.ProcessFunc != nil || proc.NeedsDSP()) {
+		decArgs := []string{"-hide_banner", "-loglevel", "error", "-nostdin", "-probesize", "32768", "-analyzeduration", "0", "-f", "mp4", "-i", "pipe:0", "-vn", "-c:a", "pcm_s16le", "-f", "s16le", "pipe:1"}
+		encArgs := []string{"-hide_banner", "-loglevel", "error", "-nostdin", "-f", "s16le", "-ar", strconv.Itoa(rate), "-ac", strconv.Itoa(channels), "-i", "pipe:0", "-vn", "-c:a", "libmp3lame", "-b:a", strconv.Itoa(proc.Bitrate) + "k", "-write_xing", "0", "-flush_packets", "1", "-f", "mp3", "pipe:1"}
+
+		decCmd := exec.CommandContext(ctx, ffmpeg, decArgs...)
+		decCmd.Stderr = decoderLog{}
+		decIn, err := decCmd.StdinPipe()
+		if err != nil {
+			cancel()
+			return nil, err
+		}
+		decOut, err := decCmd.StdoutPipe()
+		if err != nil {
+			decIn.Close()
+			cancel()
+			return nil, err
+		}
+
+		encCmd := exec.CommandContext(ctx, ffmpeg, encArgs...)
+		encCmd.Stdout = output
+		encCmd.Stderr = decoderLog{}
+		encIn, err := encCmd.StdinPipe()
+		if err != nil {
+			decIn.Close()
+			decOut.Close()
+			cancel()
+			return nil, err
+		}
+
+		if err = encCmd.Start(); err != nil {
+			decIn.Close()
+			decOut.Close()
+			encIn.Close()
+			cancel()
+			return nil, err
+		}
+		if err = decCmd.Start(); err != nil {
+			decIn.Close()
+			decOut.Close()
+			encIn.Close()
+			cancel()
+			_ = encCmd.Wait()
+			return nil, err
+		}
+
+		d := &Decoder{
+			input:      decIn,
+			cancel:     cancel,
+			done:       make(chan struct{}),
+			sdp:        s,
+			analyzer:   opt.Analyzer,
+			dsp:        dsp,
+			procFn:     opt.ProcessFunc,
+			speakerDID: opt.SpeakerDID,
+			source:     source,
+		}
+		go func() {
+			defer close(d.done)
+			frameBytes := channels * 2
+			buf := make([]byte, 4096)
+			var carry []byte
+			var bridgeErr error
+			for {
+				n, rerr := decOut.Read(buf)
+				if n > 0 {
+					chunk := buf[:n]
+					if len(carry) > 0 {
+						chunk = append(carry, chunk...)
+						carry = nil
+					}
+					rem := len(chunk) % frameBytes
+					if rem > 0 {
+						carry = append([]byte(nil), chunk[len(chunk)-rem:]...)
+						chunk = chunk[:len(chunk)-rem]
+					}
+					if len(chunk) > 0 {
+						if d.procFn != nil {
+							d.dsp.Update(d.procFn())
+						}
+						processed := d.dsp.ProcessPCM16LE(chunk)
+						if d.analyzer != nil {
+							d.analyzer.FeedPCM16LE(d.speakerDID, d.source, rate, channels, processed)
+						}
+						if _, werr := encIn.Write(processed); werr != nil {
+							bridgeErr = werr
+							break
+						}
+					}
+				}
+				if rerr != nil {
+					if rerr != io.EOF {
+						bridgeErr = rerr
+					}
+					break
+				}
+			}
+			_ = encIn.Close()
+			if bridgeErr != nil {
+				cancel()
+			}
+			decErr := decCmd.Wait()
+			encErr := encCmd.Wait()
+			d.mu.Lock()
+			switch {
+			case encErr != nil:
+				d.err = encErr
+			case decErr != nil:
+				d.err = decErr
+			default:
+				d.err = bridgeErr
+			}
+			d.mu.Unlock()
+		}()
+
+		if _, err = decIn.Write(s.initMP4()); err != nil {
+			d.Close()
+			return nil, err
+		}
+		return d, nil
+	}
+
 	args := []string{"-hide_banner", "-loglevel", "error", "-nostdin", "-probesize", "32768", "-analyzeduration", "0"}
 	if s.Codec == "L16" {
-		args = append(args, "-f", "s16be", "-ar", strconv.Itoa(s.Rate), "-ac", strconv.Itoa(s.Channels))
+		args = append(args, "-f", "s16be", "-ar", strconv.Itoa(rate), "-ac", strconv.Itoa(channels))
 	} else {
 		args = append(args, "-f", "mp4")
 	}
-	args = append(args, "-i", "pipe:0", "-vn")
-	if af := media.FFmpegFilterChain(proc); af != "" {
-		args = append(args, "-af", af)
-	}
-	args = append(args, "-c:a", "libmp3lame", "-b:a", strconv.Itoa(proc.Bitrate)+"k", "-write_xing", "0", "-flush_packets", "1", "-f", "mp3", "pipe:1")
+	args = append(args, "-i", "pipe:0", "-vn", "-c:a", "libmp3lame", "-b:a", strconv.Itoa(proc.Bitrate)+"k", "-write_xing", "0", "-flush_packets", "1", "-f", "mp3", "pipe:1")
 	cmd := exec.CommandContext(ctx, ffmpeg, args...)
 	cmd.Stdout = output
 	cmd.Stderr = decoderLog{}
@@ -193,11 +333,7 @@ func NewDecoderWithOptions(ctx context.Context, ffmpeg string, s SDP, output io.
 		cancel()
 		return nil, err
 	}
-	source := opt.Source
-	if source == "" {
-		source = "airplay"
-	}
-	d := &Decoder{input: input, cancel: cancel, done: make(chan struct{}), sdp: s, analyzer: opt.Analyzer, speakerDID: opt.SpeakerDID, source: source}
+	d := &Decoder{input: input, cancel: cancel, done: make(chan struct{}), sdp: s, analyzer: opt.Analyzer, dsp: dsp, procFn: opt.ProcessFunc, speakerDID: opt.SpeakerDID, source: source}
 	go func() { err := cmd.Wait(); d.mu.Lock(); d.err = err; d.mu.Unlock(); close(d.done) }()
 	if s.Codec == "AppleLossless" {
 		if _, err = input.Write(s.initMP4()); err != nil {
@@ -215,10 +351,14 @@ func (d *Decoder) WritePacket(payload []byte) error {
 		_, err := d.input.Write(p)
 		return err
 	}
-	if d.analyzer != nil {
-		d.analyzer.FeedPCM16BE(d.speakerDID, d.source, d.sdp.Rate, d.sdp.Channels, payload)
+	if d.procFn != nil {
+		d.dsp.Update(d.procFn())
 	}
-	_, err := d.input.Write(payload)
+	processed := d.dsp.ProcessPCM16BE(payload)
+	if d.analyzer != nil {
+		d.analyzer.FeedPCM16BE(d.speakerDID, d.source, d.sdp.Rate, d.sdp.Channels, processed)
+	}
+	_, err := d.input.Write(processed)
 	return err
 }
 func (d *Decoder) Close() { d.cancel(); d.input.Close(); <-d.done }

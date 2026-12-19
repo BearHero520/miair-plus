@@ -9,6 +9,24 @@ export interface SpeakerSetting {
   compatibility_mode: boolean
 }
 
+export interface EQProfile {
+  id: string
+  name: string
+  bands: number[]
+}
+
+export interface MultiRoomConfig {
+  enabled: boolean
+  speakers: string[]
+}
+
+export interface SleepTimerState {
+  active: boolean
+  ends_at?: string
+  remaining_seconds: number
+  duration_minutes: number
+}
+
 export interface Settings {
   auto_check_update: boolean
   airplay2_port: number
@@ -32,8 +50,11 @@ export interface Settings {
   default_cover_url: string
   default_audio_id: string
   audio_eq_preset?: string
+  audio_eq_bands?: number[]
+  audio_eq_profiles?: EQProfile[]
   audio_loudness?: boolean
   audio_bitrate?: number
+  multi_room?: MultiRoomConfig
   touchscreen_lyrics: boolean
   notify_type: string
   notify_feishu_webhook: string
@@ -56,11 +77,25 @@ export async function saveSettings(payload: Partial<Settings> & { password?: str
   return data
 }
 
+export async function stopMultiRoom(): Promise<{ ok: boolean; stopped: number }> {
+  const { data } = await http.post('/multiroom/stop')
+  return data
+}
+
+export async function setSleepTimer(minutes: number): Promise<{ ok: boolean; sleep_timer: SleepTimerState }> {
+  const { data } = await http.post('/sleep_timer', { minutes })
+  return data
+}
+
 export interface SystemStatus {
   ffmpeg_available?: boolean
   audio_eq_preset?: string
+  audio_eq_bands?: number[]
+  audio_eq_profiles?: EQProfile[]
   audio_loudness?: boolean
   audio_bitrate?: number
+  multi_room?: MultiRoomConfig
+  sleep_timer?: SleepTimerState
   version: string
   dlna_running: boolean
   renderers_count: number

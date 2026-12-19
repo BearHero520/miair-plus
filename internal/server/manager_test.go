@@ -64,3 +64,30 @@ func TestManagerConcurrentReadsAndApply(t *testing.T) {
 	close(done)
 	wg.Wait()
 }
+
+func TestSleepTimerAndControlValidation(t *testing.T) {
+	s, err := config.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	m := NewManager(ctx, s, xiaomi.New(s), true)
+	defer m.Close()
+
+	st := m.SleepTimer()
+	if st.Active || st.RemainingSeconds != 0 {
+		t.Fatalf("expected inactive sleep timer initially, got %+v", st)
+	}
+	st = m.SetSleepTimer(30)
+	if !st.Active || st.DurationMinutes != 30 || st.RemainingSeconds <= 0 {
+		t.Fatalf("expected active 30m sleep timer, got %+v", st)
+	}
+	st = m.SetSleepTimer(0)
+	if st.Active || st.RemainingSeconds != 0 || st.DurationMinutes != 0 {
+		t.Fatalf("expected cancelled sleep timer, got %+v", st)
+	}
+	if _, err := m.ControlSpeaker(ctx, "missing-did", "pause"); err == nil {
+		t.Fatal("expected error for missing speaker")
+	}
+}

@@ -43,13 +43,13 @@ import ConfigBackupCard from '@/components/ConfigBackupCard.vue'
 import {useUpdateStore} from '@/stores/updates'
 import {useAppStore} from '@/stores/app'
 const app=useAppStore(),message=useMessage(),loading=ref(false),saving=ref(false),loaded=ref(false)
-const eqOptions=[{label:'原声直通（Flat）',value:'flat'},{label:'低音增强（Bass）',value:'bass'},{label:'人声清晰（Vocal）',value:'vocal'},{label:'明亮解析（Bright）',value:'bright'},{label:'夜间均衡（Night）',value:'night'}]
+const eqOptions=[{label:'原声直通（Flat）',value:'flat'},{label:'低音增强（Bass）',value:'bass'},{label:'人声清晰（Vocal）',value:'vocal'},{label:'明亮解析（Bright）',value:'bright'},{label:'夜间均衡（Night）',value:'night'},{label:'自定义（5 段均衡）',value:'custom'}]
 const bitrateOptions:SegmentedOption[]=[{label:'192 kbps',value:192},{label:'256 kbps',value:256},{label:'320 kbps',value:320}]
 const themeOptions:SegmentedOption[]=[{label:'跟随系统',value:'auto',icon:'auto'},{label:'浅色',value:'light',icon:'light'},{label:'深色',value:'dark',icon:'dark'}]
 const form=reactive({hostname:'',dlna_port:8311,airplay_enabled:true,airplay2_enabled:false,airplay2_port:7000,airplay2_target:'',airplay2_running:false,airplay2_error:'',speakers:{} as Record<string,{enabled:boolean;name:string;dlna_name:string}>,ffmpeg_path:'',ffmpeg_available:false,ffmpeg_source:'missing',ffmpeg_resolved:'',auto_play_on_set_uri:true,auto_restart:true,default_volume:40,default_audio_id:'',audio_eq_preset:'flat',audio_loudness:false,audio_bitrate:192,version:'',engine_version:''})
 const speakerOptions=computed(()=>[{label:'自动选择第一台已启用音箱',value:''},...Object.entries(form.speakers).filter(([,s])=>s.enabled).map(([did,s])=>({label:s.dlna_name||s.name,value:did}))])
 async function load(){loading.value=true;try{Object.assign(form,await fetchSettings());loaded.value=true}catch(e:any){message.error(e.response?.data?.detail||'读取失败')}finally{loading.value=false}}
-async function save(){if(!Number.isInteger(form.airplay2_port)||form.airplay2_port<1024||form.airplay2_port>65535){message.error("AirPlay 2 端口范围为 1024–65535");return} saving.value=true;try{const {speakers,...patch}=form;delete (patch as Record<string,unknown>).auto_check_update;await saveSettings(patch);message.success('已保存，后台正在应用设置')}catch(e:any){message.error(e.response?.data?.detail||'保存失败')}finally{saving.value=false}}
+async function save(){if(!Number.isInteger(form.airplay2_port)||form.airplay2_port<1024||form.airplay2_port>65535){message.error("AirPlay 2 端口范围为 1024–65535");return} saving.value=true;try{const {speakers,...patch}=form;const clean=patch as Record<string,unknown>;delete clean.auto_check_update;delete clean.multi_room;delete clean.audio_eq_bands;delete clean.audio_eq_profiles;await saveSettings(patch);message.success('已保存，后台正在应用设置')}catch(e:any){message.error(e.response?.data?.detail||'保存失败')}finally{saving.value=false}}
 async function reloadImported(){await load();await useUpdateStore().automatic()}
 onMounted(load)
 const timer=setInterval(async()=>{try{const s=await fetchSettings();form.airplay2_running=!!s.airplay2_running;form.airplay2_error=s.airplay2_error||''}catch{}},5000)

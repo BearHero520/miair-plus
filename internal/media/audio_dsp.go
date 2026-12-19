@@ -9,19 +9,46 @@ import (
 	"time"
 )
 
-// AudioProcess controls real-time FFmpeg audio DSP for AirPlay streams.
+const EQBandCount = 5
+
+var (
+	EQBandFreqs = [EQBandCount]float64{60, 230, 910, 3600, 14000}
+	EQBandQs    = [EQBandCount]float64{1.0, 1.1, 1.1, 1.1, 1.0}
+)
+
+// AudioProcess controls real-time audio DSP for AirPlay streams.
 type AudioProcess struct {
-	EQPreset string `json:"audio_eq_preset"`
-	Loudness bool   `json:"audio_loudness"`
-	Bitrate  int    `json:"audio_bitrate"`
+	EQPreset string    `json:"audio_eq_preset"`
+	EQBands  []float64 `json:"audio_eq_bands,omitempty"`
+	Loudness bool      `json:"audio_loudness"`
+	Bitrate  int       `json:"audio_bitrate"`
+}
+
+// NormalizeEQBands returns a 5-band gain slice clamped to [-12, +12] dB in 0.5 dB steps.
+func NormalizeEQBands(bands []float64) []float64 {
+	out := make([]float64, EQBandCount)
+	for i := 0; i < EQBandCount && i < len(bands); i++ {
+		v := bands[i]
+		if math.IsNaN(v) || math.IsInf(v, 0) {
+			v = 0
+		}
+		if v < -12 {
+			v = -12
+		} else if v > 12 {
+			v = 12
+		}
+		out[i] = math.Round(v*2) / 2
+	}
+	return out
 }
 
 // NormalizeAudioProcess returns sanitized values with safe defaults.
 func NormalizeAudioProcess(p AudioProcess) AudioProcess {
-	if !ValidEQPreset(p.EQPreset) {
+	if !ValidEQPreset(p.EQPreset) || p.EQPreset == "" {
 		p.EQPreset = "flat"
 	}
-	if !ValidBitrate(p.Bitrate) {
+	p.EQBands = NormalizeEQBands(p.EQBands)
+	if !ValidBitrate(p.Bitrate) || p.Bitrate == 0 {
 		p.Bitrate = 192
 	}
 	return p
@@ -29,7 +56,7 @@ func NormalizeAudioProcess(p AudioProcess) AudioProcess {
 
 func ValidEQPreset(preset string) bool {
 	switch preset {
-	case "", "flat", "bass", "vocal", "bright", "night":
+	case "", "flat", "bass", "vocal", "bright", "night", "custom":
 		return true
 	default:
 		return false
@@ -45,7 +72,30 @@ func ValidBitrate(bitrate int) bool {
 	}
 }
 
+// NeedsDSP reports whether any EQ preset or dynamic loudness processing is active.
+func (p AudioProcess) NeedsDSP() bool {
+	p = NormalizeAudioProcess(p)
+	if p.Loudness {
+		return true
+	}
+	switch p.EQPreset {
+	case "", "flat":
+		return false
+	case "custom":
+		for _, g := range p.EQBands {
+			if math.Abs(g) >= 0.1 {
+				return true
+			}
+		}
+		return false
+	default:
+		return true
+	}
+}
+
 // FFmpegFilterChain returns a vetted, constant-only FFmpeg -af filter graph.
+// Note: Bundled minimal FFmpeg builds omit equalizer/acompressor/dynaudnorm;
+// live AirPlay pipelines use pure-Go DSPProcessor instead of -af.
 func FFmpegFilterChain(p AudioProcess) string {
 	p = NormalizeAudioProcess(p)
 	var filters []string
@@ -115,6 +165,15 @@ func NewAnalyzer() *Analyzer {
 
 // FeedPCM16BE ingests big-endian signed 16-bit interleaved PCM samples.
 func (a *Analyzer) FeedPCM16BE(speakerDID, source string, rate, channels int, pcm []byte) {
+	a.feedPCM16(speakerDID, source, rate, channels, pcm, true)
+}
+
+// FeedPCM16LE ingests little-endian signed 16-bit interleaved PCM samples.
+func (a *Analyzer) FeedPCM16LE(speakerDID, source string, rate, channels int, pcm []byte) {
+	a.feedPCM16(speakerDID, source, rate, channels, pcm, false)
+}
+
+func (a *Analyzer) feedPCM16(speakerDID, source string, rate, channels int, pcm []byte, bigEndian bool) {
 	if a == nil || len(pcm) < 4 {
 		return
 	}
@@ -140,15 +199,22 @@ func (a *Analyzer) FeedPCM16BE(speakerDID, source string, rate, channels int, pc
 	a.channels = channels
 	a.lastFeed = now
 
+	readSample := func(b []byte) int16 {
+		if bigEndian {
+			return int16(binary.BigEndian.Uint16(b))
+		}
+		return int16(binary.LittleEndian.Uint16(b))
+	}
+
 	for i := 0; i < frames; i++ {
 		off := i * frameBytes
 		var mono float64
 		if channels == 2 {
-			l := int16(binary.BigEndian.Uint16(pcm[off : off+2]))
-			r := int16(binary.BigEndian.Uint16(pcm[off+2 : off+4]))
+			l := readSample(pcm[off : off+2])
+			r := readSample(pcm[off+2 : off+4])
 			mono = (float64(l) + float64(r)) / 65536.0
 		} else {
-			s := int16(binary.BigEndian.Uint16(pcm[off : off+2]))
+			s := readSample(pcm[off : off+2])
 			mono = float64(s) / 32768.0
 		}
 		a.ring[a.ringPos] = mono
@@ -299,4 +365,288 @@ func fftRadix2(x []complex128) {
 			}
 		}
 	}
+}
+
+// biquad implements a stateful per-channel Direct Form II Transposed biquad filter.
+type biquad struct {
+	b0, b1, b2 float64
+	a1, a2     float64
+	z1, z2     [2]float64
+}
+
+func peakingBiquad(sampleRate, freq, q, gainDB float64) biquad {
+	if sampleRate <= 0 {
+		sampleRate = 44100
+	}
+	if freq >= sampleRate*0.48 {
+		freq = sampleRate * 0.48
+	}
+	A := math.Pow(10, gainDB/40.0)
+	w0 := 2.0 * math.Pi * freq / sampleRate
+	cosW0 := math.Cos(w0)
+	alpha := math.Sin(w0) / (2.0 * q)
+
+	b0 := 1.0 + alpha*A
+	b1 := -2.0 * cosW0
+	b2 := 1.0 - alpha*A
+	a0 := 1.0 + alpha/A
+	a1 := -2.0 * cosW0
+	a2 := 1.0 - alpha/A
+
+	return biquad{
+		b0: b0 / a0,
+		b1: b1 / a0,
+		b2: b2 / a0,
+		a1: a1 / a0,
+		a2: a2 / a0,
+	}
+}
+
+func (f *biquad) process(ch int, x float64) float64 {
+	y := f.b0*x + f.z1[ch]
+	f.z1[ch] = f.b1*x - f.a1*y + f.z2[ch]
+	f.z2[ch] = f.b2*x - f.a2*y
+	return y
+}
+
+// DSPProcessor applies real-time parametric EQ, night compression, dynamic loudness,
+// and soft-knee peak limiting directly to 16-bit PCM streams in pure Go so minimal
+// bundled FFmpeg builds never fail with missing avfilter errors.
+type DSPProcessor struct {
+	mu           sync.Mutex
+	rate         int
+	channels     int
+	proc         AudioProcess
+	filters      []biquad
+	nightComp    bool
+	compEnv      float64
+	loudnessEnv  float64
+	loudnessGain float64
+	scratch      []byte
+}
+
+func NewDSPProcessor(sampleRate, channels int, proc AudioProcess) *DSPProcessor {
+	if sampleRate <= 0 {
+		sampleRate = 44100
+	}
+	if channels < 1 || channels > 2 {
+		channels = 2
+	}
+	d := &DSPProcessor{
+		rate:         sampleRate,
+		channels:     channels,
+		loudnessGain: 1.0,
+	}
+	d.Update(proc)
+	return d
+}
+
+// Update hot-swaps EQ preset, custom bands, and dynamic loudness settings without recreating the pipeline.
+func (d *DSPProcessor) Update(proc AudioProcess) {
+	if d == nil {
+		return
+	}
+	proc = NormalizeAudioProcess(proc)
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	bandsSame := len(d.proc.EQBands) == len(proc.EQBands)
+	if bandsSame {
+		for i := range proc.EQBands {
+			if d.proc.EQBands[i] != proc.EQBands[i] {
+				bandsSame = false
+				break
+			}
+		}
+	}
+	eqChanged := d.proc.EQPreset != proc.EQPreset || (proc.EQPreset == "custom" && !bandsSame)
+	if !eqChanged && d.proc.Loudness == proc.Loudness && d.proc.Bitrate == proc.Bitrate && (d.filters != nil || proc.EQPreset == "flat" || proc.EQPreset == "custom") {
+		return
+	}
+	d.proc = proc
+	if !eqChanged {
+		return
+	}
+	sr := float64(d.rate)
+	d.nightComp = false
+	switch proc.EQPreset {
+	case "bass":
+		d.filters = []biquad{
+			peakingBiquad(sr, 60, 1.1, 5.0),
+			peakingBiquad(sr, 150, 1.1, 3.0),
+			peakingBiquad(sr, 400, 1.2, -1.0),
+		}
+	case "vocal":
+		d.filters = []biquad{
+			peakingBiquad(sr, 120, 1.0, -2.0),
+			peakingBiquad(sr, 1200, 1.2, 3.5),
+			peakingBiquad(sr, 3200, 1.2, 2.5),
+		}
+	case "bright":
+		d.filters = []biquad{
+			peakingBiquad(sr, 2400, 1.1, 2.5),
+			peakingBiquad(sr, 8000, 1.0, 4.0),
+			peakingBiquad(sr, 14000, 1.0, 3.0),
+		}
+	case "night":
+		d.nightComp = true
+		d.filters = []biquad{
+			peakingBiquad(sr, 60, 1.0, -3.0),
+		}
+	case "custom":
+		var custom []biquad
+		for i := 0; i < EQBandCount && i < len(proc.EQBands); i++ {
+			if math.Abs(proc.EQBands[i]) >= 0.1 {
+				custom = append(custom, peakingBiquad(sr, EQBandFreqs[i], EQBandQs[i], proc.EQBands[i]))
+			}
+		}
+		d.filters = custom
+	default:
+		d.filters = nil
+	}
+}
+
+func (d *DSPProcessor) ProcessPCM16BE(src []byte) []byte {
+	return d.processPCM16(src, true)
+}
+
+func (d *DSPProcessor) ProcessPCM16LE(src []byte) []byte {
+	return d.processPCM16(src, false)
+}
+
+func (d *DSPProcessor) processPCM16(src []byte, bigEndian bool) []byte {
+	if d == nil || len(src) < 2 {
+		return src
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if !d.proc.NeedsDSP() {
+		return src
+	}
+
+	frameBytes := d.channels * 2
+	frames := len(src) / frameBytes
+	if frames == 0 {
+		return src
+	}
+	totalBytes := frames * frameBytes
+	if cap(d.scratch) < totalBytes {
+		d.scratch = make([]byte, totalBytes)
+	}
+	out := d.scratch[:totalBytes]
+
+	// Time constants for night compressor and dynamic loudness envelope follower.
+	sr := float64(d.rate)
+	compAtk := 1.0 - math.Exp(-1.0/(0.015*sr))
+	compRel := 1.0 - math.Exp(-1.0/(0.180*sr))
+	const compThresh = 0.07943282347 // -22 dBFS
+	const compRatio = 3.5
+
+	loudEnvAlpha := 1.0 - math.Exp(-1.0/(0.120*sr))
+	loudGainAtk := 1.0 - math.Exp(-1.0/(0.025*sr))
+	loudGainRel := 1.0 - math.Exp(-1.0/(0.280*sr))
+	const targetRMS = 0.22
+	const noiseGate = 0.008
+
+	for i := 0; i < frames; i++ {
+		off := i * frameBytes
+		var s [2]float64
+		for ch := 0; ch < d.channels; ch++ {
+			b := src[off+ch*2 : off+ch*2+2]
+			var raw int16
+			if bigEndian {
+				raw = int16(binary.BigEndian.Uint16(b))
+			} else {
+				raw = int16(binary.LittleEndian.Uint16(b))
+			}
+			v := float64(raw) / 32768.0
+			for fi := range d.filters {
+				v = d.filters[fi].process(ch, v)
+			}
+			s[ch] = v
+		}
+
+		// Night mode dynamic range compressor.
+		if d.nightComp {
+			peak := math.Abs(s[0])
+			if d.channels == 2 {
+				if p1 := math.Abs(s[1]); p1 > peak {
+					peak = p1
+				}
+			}
+			if peak > d.compEnv {
+				d.compEnv += (peak - d.compEnv) * compAtk
+			} else {
+				d.compEnv += (peak - d.compEnv) * compRel
+			}
+			if d.compEnv > compThresh {
+				over := d.compEnv / compThresh
+				gain := math.Pow(over, 1.0/compRatio-1.0)
+				for ch := 0; ch < d.channels; ch++ {
+					s[ch] *= gain
+				}
+			}
+		}
+
+		// Dynamic loudness normalization (smooth RMS AGC).
+		if d.proc.Loudness {
+			var sq float64
+			if d.channels == 2 {
+				sq = 0.5 * (s[0]*s[0] + s[1]*s[1])
+			} else {
+				sq = s[0] * s[0]
+			}
+			d.loudnessEnv += (sq - d.loudnessEnv) * loudEnvAlpha
+			rms := math.Sqrt(d.loudnessEnv)
+			desired := 1.0
+			if rms > noiseGate {
+				desired = targetRMS / rms
+				if desired > 2.8 {
+					desired = 2.8 // +9 dB max boost
+				} else if desired < 0.5 {
+					desired = 0.5 // -6 dB max cut
+				}
+			}
+			if desired < d.loudnessGain {
+				d.loudnessGain += (desired - d.loudnessGain) * loudGainAtk
+			} else {
+				d.loudnessGain += (desired - d.loudnessGain) * loudGainRel
+			}
+			for ch := 0; ch < d.channels; ch++ {
+				s[ch] *= d.loudnessGain
+			}
+		}
+
+		// Soft-knee peak limiter & int16 quantization.
+		for ch := 0; ch < d.channels; ch++ {
+			v := softLimit(s[ch])
+			q := int(math.Round(v * 32767.0))
+			if q > 32767 {
+				q = 32767
+			} else if q < -32768 {
+				q = -32768
+			}
+			u := uint16(int16(q))
+			dst := out[off+ch*2 : off+ch*2+2]
+			if bigEndian {
+				binary.BigEndian.PutUint16(dst, u)
+			} else {
+				binary.LittleEndian.PutUint16(dst, u)
+			}
+		}
+	}
+	return out
+}
+
+func softLimit(x float64) float64 {
+	const knee = 0.90
+	const headroom = 0.095
+	ax := math.Abs(x)
+	if ax <= knee {
+		return x
+	}
+	limited := knee + headroom*math.Tanh((ax-knee)/headroom)
+	if x < 0 {
+		return -limited
+	}
+	return limited
 }

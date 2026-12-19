@@ -335,7 +335,12 @@ func (c *Client) LatestConversation(ctx context.Context, s config.Speaker) (Conv
 			"serviceToken": credentials.ServiceToken,
 			"deviceId":     s.DeviceID,
 		}
-		r, err := c.request(ctx, c.HTTP, "GET", uri, nil, cookies)
+		// Use a jar-free client copy so the shared CookieJar's app deviceId never collides with speaker DeviceID.
+		pollClient := &http.Client{
+			Transport: c.HTTP.Transport,
+			Timeout:   c.HTTP.Timeout,
+		}
+		r, err := c.request(ctx, pollClient, "GET", uri, nil, cookies)
 		if err != nil {
 			return ConversationRecord{}, err
 		}
@@ -348,17 +353,25 @@ func (c *Client) LatestConversation(ctx context.Context, s config.Speaker) (Conv
 		if number(r["code"]) != 0 {
 			return ConversationRecord{}, fmt.Errorf("对话记录读取失败（代码 %d）", number(r["code"]))
 		}
-		rawData := str(r["data"])
-		if rawData == "" {
-			return ConversationRecord{}, nil
-		}
 		var payload struct {
 			Records []struct {
 				Time  int64  `json:"time"`
 				Query string `json:"query"`
 			} `json:"records"`
 		}
-		if err := json.Unmarshal([]byte(rawData), &payload); err != nil {
+		switch raw := r["data"].(type) {
+		case string:
+			if strings.TrimSpace(raw) == "" {
+				return ConversationRecord{}, nil
+			}
+			if err := json.Unmarshal([]byte(raw), &payload); err != nil {
+				return ConversationRecord{}, nil
+			}
+		case map[string]any:
+			if encoded, err := json.Marshal(raw); err == nil {
+				_ = json.Unmarshal(encoded, &payload)
+			}
+		default:
 			return ConversationRecord{}, nil
 		}
 		for _, rec := range payload.Records {

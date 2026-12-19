@@ -268,9 +268,11 @@ func (a *API) aiListModels(w http.ResponseWriter, r *http.Request) {
 	}
 	models, err := ai.ListModels(r.Context(), nil, cleanURL, apiKey)
 	if err != nil {
+		diagnostics.Event("warn", "DeepSeek", "模型列表获取失败", map[string]string{"接口": cleanURL, "原因": err.Error()})
 		fail(w, 400, err)
 		return
 	}
+	diagnostics.Event("info", "DeepSeek", "已获取模型列表", map[string]string{"接口": cleanURL, "数量": fmt.Sprintf("%d", len(models))})
 	jsonOut(w, map[string]any{"models": models})
 }
 
@@ -370,12 +372,23 @@ func (a *API) aiChat(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
 	w.Header().Set("X-Accel-Buffering", "no")
+	w.WriteHeader(http.StatusOK)
 
 	sendEvent := func(v any) {
 		b, _ := json.Marshal(v)
 		fmt.Fprintf(w, "data: %s\n\n", b)
 		flusher.Flush()
 	}
+
+	// Immediately flush connection acknowledgment so reverse proxies (fnOS gateway/nginx)
+	// open the stream right away and the UI confirms backend dispatch.
+	startedAt := time.Now()
+	sendEvent(map[string]any{"status": "connecting", "model": cfg.Model})
+	diagnostics.Event("info", "DeepSeek", "发起网页问答请求", map[string]string{
+		"模型": cfg.Model,
+		"接口": cfg.BaseURL,
+		"问题": truncateRunes(lastUserQuery, 48),
+	})
 
 	var sess *ai.SpeechSession
 	var splitter ai.SentenceBuffer
@@ -403,6 +416,11 @@ func (a *API) aiChat(w http.ResponseWriter, r *http.Request) {
 			sess.Cancel()
 		}
 		a.Manager.aiEngine.RecordTurn(ai.Turn{Source: "web", Query: lastUserQuery, Error: err.Error()})
+		diagnostics.Event("error", "DeepSeek", "网页问答调用失败", map[string]string{
+			"模型": cfg.Model,
+			"耗时": fmt.Sprintf("%d ms", time.Since(startedAt).Milliseconds()),
+			"原因": err.Error(),
+		})
 		sendEvent(map[string]any{"error": err.Error(), "done": true})
 		return
 	}
@@ -435,6 +453,12 @@ func (a *API) aiChat(w http.ResponseWriter, r *http.Request) {
 		Spoken:    spoken,
 		Error:     speakErr,
 	})
+	diagnostics.Event("info", "DeepSeek", "网页问答已完成", map[string]string{
+		"模型": cfg.Model,
+		"耗时": fmt.Sprintf("%d ms", time.Since(startedAt).Milliseconds()),
+		"字数": fmt.Sprintf("%d", len([]rune(answer))),
+		"朗读": map[bool]string{true: "已推送", false: "未朗读"}[spoken],
+	})
 
 	sendEvent(map[string]any{
 		"done":         true,
@@ -442,6 +466,14 @@ func (a *API) aiChat(w http.ResponseWriter, r *http.Request) {
 		"speaker_name": speakerName,
 		"speak_error":  speakErr,
 	})
+}
+
+func truncateRunes(s string, max int) string {
+	r := []rune(strings.TrimSpace(s))
+	if len(r) <= max {
+		return string(r)
+	}
+	return string(r[:max]) + "…"
 }
 
 func (a *API) aiSpeak(w http.ResponseWriter, r *http.Request) {
@@ -454,9 +486,11 @@ func (a *API) aiSpeak(w http.ResponseWriter, r *http.Request) {
 	}
 	name, err := a.Manager.aiEngine.SpeakAnswer(r.Context(), req.SpeakerDID, req.Text)
 	if err != nil {
+		diagnostics.Event("warn", "DeepSeek", "手动朗读推送失败", map[string]string{"音箱": name, "原因": err.Error()})
 		fail(w, 400, err)
 		return
 	}
+	diagnostics.Event("info", "DeepSeek", "已推送回复至音箱朗读", map[string]string{"音箱": name})
 	jsonOut(w, map[string]any{"ok": true, "speaker_name": name, "message": "已发送至 " + name + " 朗读"})
 }
 
@@ -468,8 +502,10 @@ func (a *API) aiStop(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := a.Manager.aiEngine.StopSpeaker(r.Context(), req.SpeakerDID); err != nil {
+		diagnostics.Event("warn", "DeepSeek", "停止音箱播报失败", map[string]string{"原因": err.Error()})
 		fail(w, 400, err)
 		return
 	}
+	diagnostics.Event("info", "DeepSeek", "已手动停止音箱播报", nil)
 	jsonOut(w, map[string]any{"ok": true, "message": "已发送停止播报指令"})
 }

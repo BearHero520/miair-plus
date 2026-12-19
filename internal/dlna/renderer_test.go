@@ -201,3 +201,38 @@ func TestAirPlayAppliesSpeakerVolume(t *testing.T) {
 		t.Fatalf("AirPlay 2 StartAirPlay should preserve speaker volume, got %v", f2.volumes)
 	}
 }
+
+func TestMultiRoomFanOut(t *testing.T) {
+	f1 := &fakeController{}
+	f2 := &fakeController{}
+	r1 := NewRenderer(context.Background(), config.Speaker{DID: "d1", Name: "客厅", Enabled: true}, f1, media.NewProxy("http://192.168.1.2:8311", "secret"), 40)
+	r2 := NewRenderer(context.Background(), config.Speaker{DID: "d2", Name: "卧室", Enabled: true}, f2, media.NewProxy("http://192.168.1.2:8311", "secret"), 40)
+	defer r1.Close()
+	defer r2.Close()
+
+	peers := func(self string) []*Renderer {
+		if self == "d1" {
+			return []*Renderer{r2}
+		}
+		return []*Renderer{r1}
+	}
+	r1.GroupPeers = peers
+	r2.GroupPeers = peers
+
+	// AirPlay cast to r1 automatically starts r2 on the same live stream and mirrors metadata + stop.
+	stream := "http://192.168.1.2:8311/live/shared"
+	if err := r1.StartAirPlay(context.Background(), stream, "AirPlay 2"); err != nil {
+		t.Fatal(err)
+	}
+	r1.Metadata("夜曲", "周杰伦")
+	if snap2 := r2.Snapshot(); snap2.State != "PLAYING" || !snap2.AirPlay || snap2.NowPlaying.Title != "夜曲" {
+		t.Fatalf("expected peer r2 to mirror AirPlay playback & metadata, got %+v", snap2)
+	}
+	if info2 := r2.ActivePlayback(); !info2.Follower || info2.AirPlayStream != stream {
+		t.Fatalf("expected r2 to be marked as group follower with stream, got %+v", info2)
+	}
+	r1.EndAirPlay(context.Background())
+	if snap2 := r2.Snapshot(); snap2.State != "STOPPED" {
+		t.Fatalf("expected peer r2 to stop when r1 ends AirPlay, got %s", snap2.State)
+	}
+}

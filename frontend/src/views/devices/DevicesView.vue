@@ -4,7 +4,7 @@
   <n-alert v-if="loadError" type="warning" class="status-error">{{loadError}}</n-alert>
   <div v-if="!speakers.length" class="room-empty glass"><span class="tile-icon"><n-icon :size="32"><VolumeHighOutline/></n-icon></span><h2>{{loading ? '正在读取音箱…' : '还没有启用的音箱'}}</h2><p>在账号页面选择设备后，就可以设置投送名称。</p><n-button round @click="router.push('/account')">前往选择音箱</n-button></div>
   <p v-else-if="!filtered.length">没有找到匹配的音箱，试试其他名称。</p>
-  <div class="device-grid"><article v-for="row in filtered" :key="row.did" class="device-tile glass"><div class="tile-top"><span class="tile-icon"><n-icon :size="28"><VolumeHighOutline/></n-icon></span><span class="status-pill" :class="{live:row.transport_state==='PLAYING'||row.airplay_active}">{{row.transport_state==='PLAYING'||row.airplay_active ? '播放中' : '待投送'}}</span></div><h2>{{row.dlna_name}}</h2><p class="device-model">{{getDeviceModelInfo(row.hardware).model}} · {{row.hardware}}</p>
+  <div class="device-grid"><article v-for="row in filtered" :key="row.did" class="device-tile glass"><div class="tile-top"><span class="tile-icon"><img v-if="getDeviceImageUrl(row.hardware)" :src="getDeviceImageUrl(row.hardware)" :alt="row.dlna_name" class="device-photo-thumb" loading="lazy"/><n-icon v-else :size="28"><VolumeHighOutline/></n-icon></span><span class="status-pill" :class="{live:row.transport_state==='PLAYING'||row.airplay_active}">{{row.transport_state==='PLAYING'||row.airplay_active ? '播放中' : '待投送'}}</span></div><h2>{{row.dlna_name}}</h2><p class="device-model">{{getDeviceModelInfo(row.hardware).model}} · {{row.hardware}}</p>
    <form class="rename-form" @submit.prevent="doRename(row)"><label :for="'name-'+row.did">投送时显示的名称</label><div class="rename-input"><n-input :input-props="{id: 'name-'+row.did}" :value="editing[row.did] ?? row.dlna_name" :disabled="saving[row.did]" :maxlength="40" @update:value="v => editing[row.did]=v"/><n-button attr-type="submit" type="primary" :loading="saving[row.did]" :disabled="!canSave(row)">{{row.name_sync==='failed' && !changed(row) ? '重试同步' : '保存'}}</n-button></div><div class="save-feedback" :class="{failed:row.name_sync==='failed'}" role="status" aria-live="polite">{{saving[row.did] ? '正在保存名称…' : row.name_sync==='pending' ? '名称已保存 · AirPlay 广播同步中，可继续其他操作' : row.name_sync==='failed' ? '名称已保存，AirPlay 同步失败，请重试同步。' : feedback[row.did] || (row.name_sync==='synced' ? '名称已保存并同步，投送列表可能需要重新打开。' : '建议使用房间名称，例如：客厅 · 小爱')}}</div></form>
    <div class="compatibility-row"><div><strong>兼容模式</strong><p>播放异常时开启，优先使用通用接口。</p></div><n-switch :value="row.compatibility_mode" :loading="switching[row.did]" :disabled="saving[row.did] || row.name_sync==='pending'" :aria-label="row.dlna_name+'兼容模式'" @update:value="v => toggle(row,v)"/></div><div class="tile-bottom"><span>DLNA / AirPlay</span><span>在音乐 App 中选择此音箱投送</span></div>
   </article></div>
@@ -16,7 +16,7 @@ import {useRouter} from 'vue-router'
 import {NAlert,NInput,NButton,NIcon,NSwitch,useMessage} from 'naive-ui'
 import {VolumeHighOutline} from '@vicons/ionicons5'
 import {fetchSpeakers,renameSpeaker,setCompatibilityMode,type SpeakerStatus} from '@/api/speakers'
-import {getDeviceModelInfo} from '@/utils/deviceModel'
+import {getDeviceImageUrl,getDeviceModelInfo} from '@/utils/deviceModel'
 const router=useRouter(),message=useMessage()
 const speakers=ref<SpeakerStatus[]>([]),loading=ref(false),loadError=ref(''),query=ref('')
 const editing=ref<Record<string,string>>({}),saving=ref<Record<string,boolean>>({}),switching=ref<Record<string,boolean>>({}),feedback=ref<Record<string,string>>({})

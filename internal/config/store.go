@@ -81,6 +81,17 @@ func DefaultAIConfig() AIConfig {
 	}
 }
 
+type EQProfile struct {
+	ID    string    `json:"id"`
+	Name  string    `json:"name"`
+	Bands []float64 `json:"bands"`
+}
+
+type MultiRoomConfig struct {
+	Enabled  bool     `json:"enabled"`
+	Speakers []string `json:"speakers"`
+}
+
 type State struct {
 	AutoCheckUpdate bool               `json:"auto_check_update"`
 	Alarms          []Alarm            `json:"alarms,omitempty"`
@@ -102,8 +113,11 @@ type State struct {
 	FFmpeg          string             `json:"ffmpeg_path"`
 	AudioID         string             `json:"default_audio_id"`
 	AudioEQPreset   string             `json:"audio_eq_preset"`
+	AudioEQBands    []float64          `json:"audio_eq_bands,omitempty"`
+	AudioEQProfiles []EQProfile        `json:"audio_eq_profiles,omitempty"`
 	AudioLoudness   bool               `json:"audio_loudness"`
 	AudioBitrate    int                `json:"audio_bitrate"`
+	MultiRoom       MultiRoomConfig    `json:"multi_room"`
 	AI              AIConfig           `json:"ai"`
 	Xiaomi          Credentials        `json:"xiaomi"`
 	Speakers        map[string]Speaker `json:"speakers"`
@@ -191,6 +205,15 @@ func Open(dir string) (*Store, error) {
 func clone(s State) State {
 	result := s
 	result.Alarms = append([]Alarm(nil), s.Alarms...)
+	result.MultiRoom.Speakers = append([]string(nil), s.MultiRoom.Speakers...)
+	result.AudioEQBands = append([]float64(nil), s.AudioEQBands...)
+	if len(s.AudioEQProfiles) > 0 {
+		result.AudioEQProfiles = make([]EQProfile, len(s.AudioEQProfiles))
+		for i, p := range s.AudioEQProfiles {
+			p.Bands = append([]float64(nil), p.Bands...)
+			result.AudioEQProfiles[i] = p
+		}
+	}
 	result.AI.TriggerPrefixes = append([]string(nil), s.AI.TriggerPrefixes...)
 	result.AI.ExitKeywords = append([]string(nil), s.AI.ExitKeywords...)
 	result.Speakers = make(map[string]Speaker, len(s.Speakers))

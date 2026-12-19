@@ -264,6 +264,39 @@ func ChatStream(ctx context.Context, httpClient *http.Client, cfg config.AIConfi
 		}
 	}
 
+	// Fallback: some OpenAI-compatible relays ignore stream=true and return a single application/json response.
+	if ct := strings.ToLower(resp.Header.Get("Content-Type")); strings.Contains(ct, "application/json") {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+		var full struct {
+			Choices []struct {
+				Message struct {
+					Content          string `json:"content"`
+					ReasoningContent string `json:"reasoning_content"`
+				} `json:"message"`
+			} `json:"choices"`
+			Error struct {
+				Message string `json:"message"`
+			} `json:"error"`
+		}
+		if err := json.Unmarshal(body, &full); err != nil {
+			return "", "", fmt.Errorf("接口返回了异常 JSON 响应: %w", err)
+		}
+		if full.Error.Message != "" {
+			return "", "", fmt.Errorf("模型接口报错: %s", full.Error.Message)
+		}
+		if len(full.Choices) == 0 {
+			return "", "", errors.New("模型未返回任何回复内容")
+		}
+		msg := full.Choices[0].Message
+		if msg.ReasoningContent != "" && onChunk != nil {
+			onChunk(StreamChunk{Reasoning: msg.ReasoningContent})
+		}
+		if msg.Content != "" && onChunk != nil {
+			onChunk(StreamChunk{Delta: msg.Content})
+		}
+		return msg.Content, msg.ReasoningContent, nil
+	}
+
 	var answerBuf, reasonBuf strings.Builder
 	scanner := bufio.NewScanner(resp.Body)
 	scanner.Buffer(make([]byte, 0, 64*1024), 512*1024)
@@ -284,9 +317,15 @@ func ChatStream(ctx context.Context, httpClient *http.Client, cfg config.AIConfi
 					ReasoningContent string `json:"reasoning_content"`
 				} `json:"delta"`
 			} `json:"choices"`
+			Error struct {
+				Message string `json:"message"`
+			} `json:"error"`
 		}
 		if err := json.Unmarshal([]byte(data), &evt); err != nil {
 			continue
+		}
+		if evt.Error.Message != "" {
+			return answerBuf.String(), reasonBuf.String(), fmt.Errorf("模型流式报错: %s", evt.Error.Message)
 		}
 		if len(evt.Choices) == 0 {
 			continue
@@ -307,6 +346,9 @@ func ChatStream(ctx context.Context, httpClient *http.Client, cfg config.AIConfi
 	}
 	if err := scanner.Err(); err != nil && ctx.Err() == nil {
 		return answerBuf.String(), reasonBuf.String(), fmt.Errorf("读取流式响应中断: %w", err)
+	}
+	if strings.TrimSpace(answerBuf.String()) == "" && strings.TrimSpace(reasonBuf.String()) == "" {
+		return "", "", errors.New("模型返回为空，请检查模型名称或 API 地址是否支持流式输出")
 	}
 	return answerBuf.String(), reasonBuf.String(), nil
 }

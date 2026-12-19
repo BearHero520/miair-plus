@@ -27,7 +27,7 @@ import (
 	"unicode/utf8"
 )
 
-const Version = "2.1.6"
+const Version = "2.1.7"
 
 type API struct {
 	Store    *config.Store
@@ -268,6 +268,23 @@ func (a *API) api(w http.ResponseWriter, r *http.Request) {
 		jsonOut(w, a.settings())
 	case "POST settings":
 		a.saveSettings(w, r)
+	case "POST multiroom/stop":
+		n := a.Manager.StopMultiRoom(r.Context())
+		diagnostics.Event("info", "全屋播放", "已一键停止全屋播放", map[string]string{"音箱数": strconv.Itoa(n)})
+		jsonOut(w, map[string]any{"ok": true, "stopped": n})
+	case "POST sleep_timer":
+		var p struct {
+			Minutes int `json:"minutes"`
+		}
+		if !decode(w, r, &p) {
+			return
+		}
+		if p.Minutes < 0 || p.Minutes > 240 {
+			fail(w, 400, errors.New("睡眠定时范围为 0–240 分钟"))
+			return
+		}
+		st := a.Manager.SetSleepTimer(p.Minutes)
+		jsonOut(w, map[string]any{"ok": true, "sleep_timer": st})
 	case "GET devices":
 		a.devices(w, r)
 	case "GET account/status":
@@ -382,6 +399,38 @@ func (a *API) api(w http.ResponseWriter, r *http.Request) {
 			jsonOut(w, map[string]any{"ok": true, "dlna_name": p.Name, "name_sync": "pending", "message": "已保存，后台更新发现名称"})
 			return
 		}
+		if r.Method == "POST" && strings.HasPrefix(path, "speakers/") && strings.HasSuffix(path, "/volume") {
+			did := strings.TrimSuffix(strings.TrimPrefix(path, "speakers/"), "/volume")
+			var p struct {
+				Volume int `json:"volume"`
+			}
+			if !decode(w, r, &p) {
+				return
+			}
+			name, err := a.Manager.SetSpeakerVolume(r.Context(), did, p.Volume)
+			if err != nil {
+				fail(w, 400, err)
+				return
+			}
+			jsonOut(w, map[string]any{"ok": true, "speaker": name, "volume": p.Volume})
+			return
+		}
+		if r.Method == "POST" && strings.HasPrefix(path, "speakers/") && strings.HasSuffix(path, "/control") {
+			did := strings.TrimSuffix(strings.TrimPrefix(path, "speakers/"), "/control")
+			var p struct {
+				Action string `json:"action"`
+			}
+			if !decode(w, r, &p) {
+				return
+			}
+			name, err := a.Manager.ControlSpeaker(r.Context(), did, strings.TrimSpace(p.Action))
+			if err != nil {
+				fail(w, 400, err)
+				return
+			}
+			jsonOut(w, map[string]any{"ok": true, "speaker": name, "action": p.Action})
+			return
+		}
 		http.NotFound(w, r)
 	}
 }
@@ -402,7 +451,13 @@ func (a *API) status() map[string]any {
 	runtime.ReadMemStats(&memory)
 	s := a.Store.Snapshot()
 	proc := a.Manager.AudioProcess()
-	return map[string]any{"version": Version, "engine_version": runtime.Version(), "go_version": runtime.Version(), "arch": runtime.GOARCH, "dlna_running": running, "renderers_count": count, "hostname": host, "dlna_port": port, "has_account": s.Xiaomi.UserID != "", "logged_in": s.Xiaomi.ServiceToken != "", "uptime_seconds": time.Since(a.started).Seconds(), "memory_mb": float64(memory.Sys) / (1 << 20), "memory_source": "go_runtime", "airplay_enabled": s.AirPlay, "airplay2_enabled": s.AirPlay2, "airplay2_target": s.AirPlay2Target, "airplay2_port": s.AirPlay2Port, "ffmpeg_available": codec, "audio_eq_preset": proc.EQPreset, "audio_loudness": proc.Loudness, "audio_bitrate": proc.Bitrate}
+	return map[string]any{"version": Version, "engine_version": runtime.Version(), "go_version": runtime.Version(), "arch": runtime.GOARCH, "dlna_running": running, "renderers_count": count, "hostname": host, "dlna_port": port, "has_account": s.Xiaomi.UserID != "", "logged_in": s.Xiaomi.ServiceToken != "", "uptime_seconds": time.Since(a.started).Seconds(), "memory_mb": float64(memory.Sys) / (1 << 20), "memory_source": "go_runtime", "airplay_enabled": s.AirPlay, "airplay2_enabled": s.AirPlay2, "airplay2_target": s.AirPlay2Target, "airplay2_port": s.AirPlay2Port, "ffmpeg_available": codec, "audio_eq_preset": proc.EQPreset, "audio_eq_bands": proc.EQBands, "audio_eq_profiles": eqProfilesOrEmpty(s.AudioEQProfiles), "audio_loudness": proc.Loudness, "audio_bitrate": proc.Bitrate, "multi_room": a.Manager.MultiRoom(), "sleep_timer": a.Manager.SleepTimer()}
+}
+func eqProfilesOrEmpty(in []config.EQProfile) []config.EQProfile {
+	if in == nil {
+		return []config.EQProfile{}
+	}
+	return in
 }
 func (a *API) settings() map[string]any {
 	ap2Running, ap2Error := a.Manager.AirPlay2Info()
@@ -410,7 +465,7 @@ func (a *API) settings() map[string]any {
 	s := a.Store.Snapshot()
 	_, _, n, running, codec := a.Manager.Info()
 	proc := a.Manager.AudioProcess()
-	return map[string]any{"version": Version, "engine_version": runtime.Version(), "hostname": s.Hostname, "dlna_port": s.DLNAPort, "auto_play_on_set_uri": s.AutoPlay, "auto_restart": s.AutoRecover, "auto_check_update": s.AutoCheckUpdate, "default_volume": s.DefaultVolume, "default_audio_id": s.AudioID, "airplay_enabled": s.AirPlay, "airplay2_enabled": s.AirPlay2, "airplay2_target": s.AirPlay2Target, "airplay2_port": s.AirPlay2Port, "ffmpeg_path": s.FFmpeg, "ffmpeg_resolved": ffmpegResolved, "ffmpeg_source": ffmpegSource, "ffmpeg_available": codec, "audio_eq_preset": proc.EQPreset, "audio_loudness": proc.Loudness, "audio_bitrate": proc.Bitrate, "has_account": s.Xiaomi.UserID != "", "speakers": s.Speakers, "airplay2_running": ap2Running, "airplay2_error": ap2Error, "mi_did": "", "cookie": "", "dlna_running": running, "renderers_count": n, "need_use_play_music_api": []string{}}
+	return map[string]any{"version": Version, "engine_version": runtime.Version(), "hostname": s.Hostname, "dlna_port": s.DLNAPort, "auto_play_on_set_uri": s.AutoPlay, "auto_restart": s.AutoRecover, "auto_check_update": s.AutoCheckUpdate, "default_volume": s.DefaultVolume, "default_audio_id": s.AudioID, "airplay_enabled": s.AirPlay, "airplay2_enabled": s.AirPlay2, "airplay2_target": s.AirPlay2Target, "airplay2_port": s.AirPlay2Port, "ffmpeg_path": s.FFmpeg, "ffmpeg_resolved": ffmpegResolved, "ffmpeg_source": ffmpegSource, "ffmpeg_available": codec, "audio_eq_preset": proc.EQPreset, "audio_eq_bands": proc.EQBands, "audio_eq_profiles": eqProfilesOrEmpty(s.AudioEQProfiles), "audio_loudness": proc.Loudness, "audio_bitrate": proc.Bitrate, "multi_room": a.Manager.MultiRoom(), "has_account": s.Xiaomi.UserID != "", "speakers": s.Speakers, "airplay2_running": ap2Running, "airplay2_error": ap2Error, "mi_did": "", "cookie": "", "dlna_running": running, "renderers_count": n, "need_use_play_music_api": []string{}}
 }
 
 type speakerPatch struct {
@@ -433,8 +488,11 @@ type settingsPatch struct {
 	FFmpeg          *string                 `json:"ffmpeg_path"`
 	AudioID         *string                 `json:"default_audio_id"`
 	AudioEQPreset   *string                 `json:"audio_eq_preset,omitempty"`
+	AudioEQBands    *[]float64              `json:"audio_eq_bands,omitempty"`
+	AudioEQProfiles *[]config.EQProfile     `json:"audio_eq_profiles,omitempty"`
 	AudioLoudness   *bool                   `json:"audio_loudness,omitempty"`
 	AudioBitrate    *int                    `json:"audio_bitrate,omitempty"`
+	MultiRoom       *config.MultiRoomConfig `json:"multi_room,omitempty"`
 	Speakers        map[string]speakerPatch `json:"speakers"`
 }
 
@@ -443,14 +501,25 @@ func (a *API) saveSettings(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &p) {
 		return
 	}
+	prevMR := a.Manager.MultiRoom()
 	err := a.Store.Update(p.apply)
 	if err != nil {
 		fail(w, 400, err)
 		return
 	}
 	a.Manager.Schedule()
-	diagnostics.Event("info", "设置", "设置已保存，后台应用中", nil)
-	jsonOut(w, map[string]any{"ok": true, "message": "已保存，服务将在后台更新"})
+	nextMR := a.Manager.MultiRoom()
+	mrChanged := p.MultiRoom != nil && (prevMR.Enabled != nextMR.Enabled || strings.Join(prevMR.Speakers, ",") != strings.Join(nextMR.Speakers, ","))
+	if mrChanged {
+		go a.Manager.SyncMultiRoom()
+		diagnostics.Event("info", "全屋播放", "全屋播放配置已更新", map[string]string{
+			"状态":  map[bool]string{true: "已开启", false: "已关闭"}[nextMR.Enabled],
+			"成员数": strconv.Itoa(len(nextMR.Speakers)),
+		})
+	} else {
+		diagnostics.Event("info", "设置", "设置已保存，后台应用中", nil)
+	}
+	jsonOut(w, map[string]any{"ok": true, "message": "已保存，服务将在后台更新", "multi_room": nextMR})
 }
 func (p settingsPatch) apply(s *config.State) error {
 	if p.AutoCheckUpdate != nil {
@@ -521,6 +590,36 @@ func (p settingsPatch) apply(s *config.State) error {
 		}
 		s.AudioEQPreset = preset
 	}
+	if p.AudioEQBands != nil {
+		s.AudioEQBands = media.NormalizeEQBands(*p.AudioEQBands)
+	}
+	if p.AudioEQProfiles != nil {
+		if len(*p.AudioEQProfiles) > 12 {
+			return errors.New("最多保存 12 个自定义均衡器方案")
+		}
+		cleaned := make([]config.EQProfile, 0, len(*p.AudioEQProfiles))
+		seen := map[string]bool{}
+		for i, prof := range *p.AudioEQProfiles {
+			name := strings.TrimSpace(prof.Name)
+			if name == "" {
+				return errors.New("自定义均衡器方案名称不能为空")
+			}
+			if len([]rune(name)) > 24 {
+				name = string([]rune(name)[:24])
+			}
+			id := strings.TrimSpace(prof.ID)
+			if id == "" || seen[id] {
+				id = fmt.Sprintf("eq-%d-%s", i+1, config.Random(4))
+			}
+			seen[id] = true
+			cleaned = append(cleaned, config.EQProfile{
+				ID:    id,
+				Name:  name,
+				Bands: media.NormalizeEQBands(prof.Bands),
+			})
+		}
+		s.AudioEQProfiles = cleaned
+	}
 	if p.AudioLoudness != nil {
 		s.AudioLoudness = *p.AudioLoudness
 	}
@@ -533,6 +632,24 @@ func (p settingsPatch) apply(s *config.State) error {
 			br = 192
 		}
 		s.AudioBitrate = br
+	}
+	if p.MultiRoom != nil {
+		cleaned := make([]string, 0, len(p.MultiRoom.Speakers))
+		seen := map[string]bool{}
+		for _, did := range p.MultiRoom.Speakers {
+			did = strings.TrimSpace(did)
+			if did == "" || seen[did] {
+				continue
+			}
+			if _, ok := s.Speakers[did]; ok {
+				seen[did] = true
+				cleaned = append(cleaned, did)
+			}
+		}
+		s.MultiRoom = config.MultiRoomConfig{
+			Enabled:  p.MultiRoom.Enabled,
+			Speakers: cleaned,
+		}
 	}
 	for did, change := range p.Speakers {
 		sp, ok := s.Speakers[did]
@@ -626,9 +743,13 @@ func (a *API) websocket(w http.ResponseWriter, r *http.Request, token string) {
 			"dlna_running":    running,
 			"renderers_count": n,
 			"speakers":        a.Manager.Snapshots(),
-			"audio_eq_preset": proc.EQPreset,
-			"audio_loudness":  proc.Loudness,
+			"audio_eq_preset":   proc.EQPreset,
+			"audio_eq_bands":    proc.EQBands,
+			"audio_eq_profiles": eqProfilesOrEmpty(a.Store.Snapshot().AudioEQProfiles),
+			"audio_loudness":    proc.Loudness,
 			"audio_bitrate":   proc.Bitrate,
+			"multi_room":      a.Manager.MultiRoom(),
+			"sleep_timer":     a.Manager.SleepTimer(),
 		})
 	}
 	if err = sendStatus(); err != nil {
@@ -664,6 +785,7 @@ func (a *API) websocket(w http.ResponseWriter, r *http.Request, token string) {
 				"bars":            frame.Bars,
 				"wave":            frame.Wave,
 				"audio_eq_preset": proc.EQPreset,
+				"audio_eq_bands":  proc.EQBands,
 				"audio_loudness":  proc.Loudness,
 				"audio_bitrate":   proc.Bitrate,
 			}); err != nil {

@@ -347,10 +347,11 @@ func (ss *session) handle(method string, h textproto.MIMEHeader, body []byte) (i
 			proc = procFn()
 		}
 		decoder, err := NewDecoderWithOptions(ss.ctx, ss.server.ffmpeg, ss.sdp, ss.live, DecoderOptions{
-			Process:    proc,
-			Analyzer:   analyzer,
-			SpeakerDID: speakerDID,
-			Source:     "airplay",
+			Process:     proc,
+			ProcessFunc: procFn,
+			Analyzer:    analyzer,
+			SpeakerDID:  speakerDID,
+			Source:      "airplay",
 		})
 		if err != nil {
 			return 500, result, nil

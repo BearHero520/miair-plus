@@ -67,8 +67,11 @@ type Renderer struct {
 	proxy                                                             *media.Proxy
 	Transcode                                                         func(string, float64) (string, error)
 	Notify                                                            func()
+	GroupPeers                                                        func(selfDID string) []*Renderer
 	airplay                                                           bool
 	airClient                                                         string
+	airplayStream                                                     string
+	groupFollower                                                     bool
 }
 
 func UUID(did string) string {
@@ -121,10 +124,14 @@ func (r *Renderer) SetURI(uri, metadata string) error {
 	r.invalidateLocked()
 	r.uri = uri
 	r.metadata = metadata
+	r.nextURI = ""
+	r.nextMeta = ""
 	r.position = 0
 	r.started = time.Time{}
 	r.state = "STOPPED"
 	r.airplay = false
+	r.airplayStream = ""
+	r.groupFollower = false
 	r.lastError = ""
 	r.title, r.artist, r.duration = parseMetadata(metadata)
 	r.mu.Unlock()
@@ -242,13 +249,31 @@ func (r *Renderer) playAt(ctx context.Context, generation uint64) error {
 		return nil
 	}
 	if state == "PAUSED_PLAYBACK" {
-		return r.commandAt(ctx, generation, func(ctx context.Context, s config.Speaker) error { return r.controller.Operation(ctx, s, "play") }, func() { r.state = "PLAYING"; r.started = time.Now() })
+		err := r.commandAt(ctx, generation, func(ctx context.Context, s config.Speaker) error { return r.controller.Operation(ctx, s, "play") }, func() { r.state = "PLAYING"; r.started = time.Now() })
+		if err == nil {
+			r.fanOutPeers(ctx, func(pctx context.Context, peer *Renderer) { _ = peer.ResumeAsPeer(pctx) })
+		}
+		return err
 	}
 	target, err := r.proxy.URL(uri)
 	if err != nil {
 		return err
 	}
-	return r.commandAt(ctx, generation, func(ctx context.Context, s config.Speaker) error {
+	r.mu.Lock()
+	metadata := r.metadata
+	r.mu.Unlock()
+	peers := r.peers()
+	var wg sync.WaitGroup
+	for _, peer := range peers {
+		wg.Add(1)
+		go func(pr *Renderer) {
+			defer wg.Done()
+			if perr := pr.PlayURIAsPeer(ctx, uri, metadata, target); perr != nil {
+				diagnostics.Event("warn", "全屋播放", "成员音箱同步开播失败", map[string]string{"音箱": pr.Config().DisplayName(), "原因": perr.Error()})
+			}
+		}(peer)
+	}
+	err = r.commandAt(ctx, generation, func(ctx context.Context, s config.Speaker) error {
 		r.mu.Lock()
 		already := r.state == "PLAYING"
 		volume := r.volume
@@ -266,13 +291,17 @@ func (r *Renderer) playAt(ctx context.Context, generation uint64) error {
 			r.started = time.Now()
 		}
 		r.state = "PLAYING"
+		r.groupFollower = false
 	})
+	wg.Wait()
+	return err
 }
 func (r *Renderer) Pause(ctx context.Context) error {
 	r.mu.Lock()
 	r.invalidateLocked()
 	generation := r.generation
 	r.mu.Unlock()
+	r.fanOutPeers(ctx, func(pctx context.Context, peer *Renderer) { _ = peer.PauseAsPeer(pctx) })
 	return r.commandAt(ctx, generation, func(ctx context.Context, s config.Speaker) error { return r.controller.Operation(ctx, s, "pause") }, func() { r.position = r.positionLocked(); r.state = "PAUSED_PLAYBACK"; r.started = time.Time{} })
 }
 func (r *Renderer) Stop(ctx context.Context) error {
@@ -289,7 +318,10 @@ func (r *Renderer) StopURI(ctx context.Context, expected string) error {
 	r.invalidateLocked()
 	generation := r.generation
 	r.mu.Unlock()
-	return r.commandAt(ctx, generation, func(ctx context.Context, s config.Speaker) error { return r.controller.Operation(ctx, s, "stop") }, func() { r.state = "STOPPED"; r.position = 0; r.started = time.Time{}; r.airplay = false })
+	if expected == "" {
+		r.fanOutPeers(ctx, func(pctx context.Context, peer *Renderer) { _ = peer.StopAsPeer(pctx) })
+	}
+	return r.commandAt(ctx, generation, func(ctx context.Context, s config.Speaker) error { return r.controller.Operation(ctx, s, "stop") }, func() { r.state = "STOPPED"; r.position = 0; r.started = time.Time{}; r.airplay = false; r.airplayStream = ""; r.groupFollower = false })
 }
 
 // StartAlarm reserves the URI and generation before any cloud operation.
@@ -334,6 +366,7 @@ func (r *Renderer) Seek(ctx context.Context, seconds float64) error {
 	if err != nil {
 		return err
 	}
+	r.fanOutPeers(ctx, func(pctx context.Context, peer *Renderer) { _ = peer.SeekAsPeer(pctx, target, seconds, paused) })
 	return r.commandAt(ctx, generation, func(ctx context.Context, s config.Speaker) error {
 		if err := r.controller.Play(ctx, s, target); err != nil {
 			return err
@@ -357,6 +390,7 @@ func (r *Renderer) SetVolume(ctx context.Context, volume int) error {
 	if volume < 0 || volume > 100 {
 		return errors.New("音量超出范围")
 	}
+	r.fanOutPeers(ctx, func(pctx context.Context, peer *Renderer) { _ = peer.SetVolumeAsPeer(pctx, volume) })
 	return r.command(ctx, func(ctx context.Context, s config.Speaker) error { return r.controller.Volume(ctx, s, volume) }, func() { r.volume = volume; r.mute = false })
 }
 func (r *Renderer) SetMute(ctx context.Context, mute bool) error {
@@ -367,6 +401,7 @@ func (r *Renderer) SetMute(ctx context.Context, mute bool) error {
 	if mute {
 		target = 0
 	}
+	r.fanOutPeers(ctx, func(pctx context.Context, peer *Renderer) { _ = peer.SetMuteAsPeer(pctx, mute) })
 	return r.command(ctx, func(ctx context.Context, s config.Speaker) error { return r.controller.Volume(ctx, s, target) }, func() { r.mute = mute })
 }
 func (r *Renderer) Next(ctx context.Context) error {
@@ -388,7 +423,18 @@ func (r *Renderer) StartAirPlay(ctx context.Context, stream, client string) erro
 	r.invalidateLocked()
 	generation := r.generation
 	r.mu.Unlock()
-	return r.commandAt(ctx, generation, func(ctx context.Context, s config.Speaker) error {
+	peers := r.peers()
+	var wg sync.WaitGroup
+	for _, peer := range peers {
+		wg.Add(1)
+		go func(pr *Renderer) {
+			defer wg.Done()
+			if perr := pr.StartAirPlayAsPeer(ctx, stream, client); perr != nil {
+				diagnostics.Event("warn", "全屋播放", "成员音箱 AirPlay 同步开播失败", map[string]string{"音箱": pr.Config().DisplayName(), "原因": perr.Error()})
+			}
+		}(peer)
+	}
+	err := r.commandAt(ctx, generation, func(ctx context.Context, s config.Speaker) error {
 		r.mu.Lock()
 		volume := r.volume
 		if r.mute {
@@ -411,6 +457,8 @@ func (r *Renderer) StartAirPlay(ctx context.Context, stream, client string) erro
 	}, func() {
 		r.airplay = true
 		r.airClient = client
+		r.airplayStream = stream
+		r.groupFollower = false
 		r.state = "PLAYING"
 		r.started = time.Now()
 		r.position = 0
@@ -419,6 +467,8 @@ func (r *Renderer) StartAirPlay(ctx context.Context, stream, client string) erro
 		r.artist = ""
 		r.duration = 0
 	})
+	wg.Wait()
+	return err
 }
 func (r *Renderer) EndAirPlay(ctx context.Context) {
 	r.mu.Lock()
@@ -434,6 +484,9 @@ func (r *Renderer) Metadata(title, artist string) {
 	r.artist = artist
 	r.mu.Unlock()
 	r.changed()
+	for _, peer := range r.peers() {
+		peer.MetadataAsPeer(title, artist)
+	}
 }
 func (r *Renderer) Close() { r.closeFn(); r.mu.Lock(); r.invalidateLocked(); r.mu.Unlock() }
 
@@ -442,4 +495,211 @@ func (r *Renderer) AutoPlay() {
 	generation := r.generation
 	r.mu.Unlock()
 	go func() { _ = r.playAt(r.root, generation) }()
+}
+
+func (r *Renderer) peers() []*Renderer {
+	if r.GroupPeers == nil {
+		return nil
+	}
+	return r.GroupPeers(r.Config().DID)
+}
+
+func (r *Renderer) fanOutPeers(ctx context.Context, fn func(context.Context, *Renderer)) {
+	peers := r.peers()
+	if len(peers) == 0 {
+		return
+	}
+	var wg sync.WaitGroup
+	for _, peer := range peers {
+		wg.Add(1)
+		go func(pr *Renderer) {
+			defer wg.Done()
+			fn(ctx, pr)
+		}(peer)
+	}
+	wg.Wait()
+}
+
+// ActivePlayback returns a snapshot of what this renderer is currently playing for live multi-room joining.
+type PlaybackInfo struct {
+	Playing       bool
+	AirPlay       bool
+	AirPlayStream string
+	AirPlayClient string
+	URI           string
+	Metadata      string
+	Title         string
+	Artist        string
+	Follower      bool
+}
+
+func (r *Renderer) ActivePlayback() PlaybackInfo {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return PlaybackInfo{
+		Playing:       r.state == "PLAYING",
+		AirPlay:       r.airplay,
+		AirPlayStream: r.airplayStream,
+		AirPlayClient: r.airClient,
+		URI:           r.uri,
+		Metadata:      r.metadata,
+		Title:         r.title,
+		Artist:        r.artist,
+		Follower:      r.groupFollower,
+	}
+}
+
+func (r *Renderer) StartAirPlayAsPeer(ctx context.Context, stream, client string) error {
+	r.mu.Lock()
+	r.invalidateLocked()
+	generation := r.generation
+	r.mu.Unlock()
+	return r.commandAt(ctx, generation, func(ctx context.Context, s config.Speaker) error {
+		return r.controller.Play(ctx, s, stream)
+	}, func() {
+		r.airplay = true
+		r.airClient = client
+		r.airplayStream = stream
+		r.groupFollower = true
+		r.state = "PLAYING"
+		r.started = time.Now()
+		r.position = 0
+		r.uri = ""
+		r.title = "AirPlay 音频"
+		r.artist = ""
+		r.duration = 0
+	})
+}
+
+func (r *Renderer) PlayURIAsPeer(ctx context.Context, uri, metadata, proxiedURL string) error {
+	if proxiedURL == "" && uri != "" {
+		var err error
+		proxiedURL, err = r.proxy.URL(uri)
+		if err != nil {
+			return err
+		}
+	}
+	r.mu.Lock()
+	r.invalidateLocked()
+	generation := r.generation
+	r.uri = uri
+	r.metadata = metadata
+	r.nextURI = ""
+	r.nextMeta = ""
+	r.position = 0
+	r.started = time.Time{}
+	r.airplay = false
+	r.airplayStream = ""
+	r.title, r.artist, r.duration = parseMetadata(metadata)
+	r.mu.Unlock()
+	return r.commandAt(ctx, generation, func(ctx context.Context, s config.Speaker) error {
+		return r.controller.Play(ctx, s, proxiedURL)
+	}, func() {
+		r.state = "PLAYING"
+		r.started = time.Now()
+		r.groupFollower = true
+	})
+}
+
+func (r *Renderer) ResumeAsPeer(ctx context.Context) error {
+	r.mu.Lock()
+	generation := r.generation
+	r.mu.Unlock()
+	return r.commandAt(ctx, generation, func(ctx context.Context, s config.Speaker) error {
+		return r.controller.Operation(ctx, s, "play")
+	}, func() {
+		r.state = "PLAYING"
+		r.started = time.Now()
+	})
+}
+
+func (r *Renderer) PauseAsPeer(ctx context.Context) error {
+	r.mu.Lock()
+	r.invalidateLocked()
+	generation := r.generation
+	r.mu.Unlock()
+	return r.commandAt(ctx, generation, func(ctx context.Context, s config.Speaker) error {
+		return r.controller.Operation(ctx, s, "pause")
+	}, func() {
+		r.position = r.positionLocked()
+		r.state = "PAUSED_PLAYBACK"
+		r.started = time.Time{}
+	})
+}
+
+func (r *Renderer) StopAsPeer(ctx context.Context) error {
+	r.mu.Lock()
+	r.invalidateLocked()
+	generation := r.generation
+	r.mu.Unlock()
+	return r.commandAt(ctx, generation, func(ctx context.Context, s config.Speaker) error {
+		return r.controller.Operation(ctx, s, "stop")
+	}, func() {
+		r.state = "STOPPED"
+		r.position = 0
+		r.started = time.Time{}
+		r.airplay = false
+		r.airplayStream = ""
+		r.groupFollower = false
+	})
+}
+
+func (r *Renderer) SeekAsPeer(ctx context.Context, target string, seconds float64, paused bool) error {
+	r.mu.Lock()
+	r.invalidateLocked()
+	generation := r.generation
+	r.mu.Unlock()
+	return r.commandAt(ctx, generation, func(ctx context.Context, s config.Speaker) error {
+		if err := r.controller.Play(ctx, s, target); err != nil {
+			return err
+		}
+		if paused {
+			return r.controller.Operation(ctx, s, "pause")
+		}
+		return nil
+	}, func() {
+		r.position = seconds
+		if paused {
+			r.state = "PAUSED_PLAYBACK"
+			r.started = time.Time{}
+		} else {
+			r.state = "PLAYING"
+			r.started = time.Now()
+		}
+	})
+}
+
+func (r *Renderer) SetVolumeAsPeer(ctx context.Context, volume int) error {
+	if volume < 0 || volume > 100 {
+		return nil
+	}
+	return r.command(ctx, func(ctx context.Context, s config.Speaker) error {
+		return r.controller.Volume(ctx, s, volume)
+	}, func() {
+		r.volume = volume
+		r.mute = false
+	})
+}
+
+func (r *Renderer) SetMuteAsPeer(ctx context.Context, mute bool) error {
+	r.mu.Lock()
+	volume := r.volume
+	r.mu.Unlock()
+	target := volume
+	if mute {
+		target = 0
+	}
+	return r.command(ctx, func(ctx context.Context, s config.Speaker) error {
+		return r.controller.Volume(ctx, s, target)
+	}, func() {
+		r.mute = mute
+	})
+}
+
+func (r *Renderer) MetadataAsPeer(title, artist string) {
+	r.mu.Lock()
+	r.title = title
+	r.artist = artist
+	r.mu.Unlock()
+	r.changed()
 }

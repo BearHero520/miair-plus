@@ -33,6 +33,8 @@ type EngineStatus struct {
 	SpeakerName     string `json:"speaker_name,omitempty"`
 	LastPoll        string `json:"last_poll,omitempty"`
 	LastError       string `json:"last_error,omitempty"`
+	LastHeardQuery  string `json:"last_heard_query,omitempty"`
+	LastHeardTime   string `json:"last_heard_time,omitempty"`
 	TriggerCount    int    `json:"trigger_count"`
 	KeepAliveActive bool   `json:"keep_alive_active"`
 	KeepAliveUntil  string `json:"keep_alive_until,omitempty"`
@@ -99,6 +101,9 @@ type Engine struct {
 	speakerName    string
 	lastPoll       time.Time
 	lastError      string
+	lastLoggedErr  string
+	lastHeardQuery string
+	lastHeardTime  time.Time
 	triggerCount   int
 	turns          []Turn
 	voiceMemory    []Message
@@ -176,12 +181,18 @@ func (e *Engine) Status() EngineStatus {
 			keepUntil = until.Format(time.RFC3339)
 		}
 	}
+	lastHeardTime := ""
+	if !e.lastHeardTime.IsZero() {
+		lastHeardTime = e.lastHeardTime.Format(time.RFC3339)
+	}
 	return EngineStatus{
 		Active:          e.active,
 		SpeakerDID:      e.speakerDID,
 		SpeakerName:     e.speakerName,
 		LastPoll:        lastPoll,
 		LastError:       e.lastError,
+		LastHeardQuery:  e.lastHeardQuery,
+		LastHeardTime:   lastHeardTime,
 		TriggerCount:    e.triggerCount,
 		KeepAliveActive: keepActive,
 		KeepAliveUntil:  keepUntil,
@@ -405,9 +416,15 @@ func (e *Engine) Run(ctx context.Context) {
 			if ctx.Err() != nil {
 				return
 			}
+			errMsg := err.Error()
 			e.mu.Lock()
-			e.lastError = err.Error()
+			e.lastError = errMsg
+			shouldLog := e.lastLoggedErr != errMsg
+			e.lastLoggedErr = errMsg
 			e.mu.Unlock()
+			if shouldLog {
+				diagnostics.Event("warn", "DeepSeek", "小爱语音轮询异常", map[string]string{"音箱": sp.DisplayName(), "原因": errMsg})
+			}
 			if backoff == 0 {
 				backoff = 3 * time.Second
 			} else if backoff < 30*time.Second {
@@ -416,6 +433,7 @@ func (e *Engine) Run(ctx context.Context) {
 		} else {
 			e.mu.Lock()
 			e.lastError = ""
+			e.lastLoggedErr = ""
 			e.mu.Unlock()
 			backoff = 0
 		}
@@ -453,6 +471,8 @@ func (e *Engine) pollOnce(ctx context.Context, cfg config.AIConfig, sp config.Sp
 	}
 
 	e.mu.Lock()
+	e.lastHeardQuery = rec.Query
+	e.lastHeardTime = time.UnixMilli(rec.Time)
 	prev, initialized := e.lastSeenTime[sp.DID]
 	if !initialized {
 		// Baseline existing history on startup so historical utterances never replay.

@@ -88,6 +88,9 @@
             <div class="ai-bubble">
               <div class="ai-bubble-meta">
                 <span>{{ msg.role === 'user' ? (msg.source === 'voice' ? `音箱语音 · ${msg.speaker || '小爱'}` : '你') : activeModelLabel(msg.model) }}</span>
+                <span v-if="msg.streaming" class="ai-streaming-tag">
+                  <b></b>{{ msg.statusText || (msg.content ? '流式输出中' : '等待响应…') }}
+                </span>
                 <span v-if="msg.spoken" class="ai-spoken-tag">已朗读</span>
               </div>
 
@@ -96,7 +99,9 @@
                 <p>{{ msg.reasoning }}</p>
               </details>
 
-              <div class="ai-bubble-text">{{ msg.content || (msg.streaming ? '正在思考…' : '') }}</div>
+              <div v-if="msg.content || msg.streaming" class="ai-bubble-text">
+                {{ msg.content || (msg.streaming ? (msg.statusText || '正在连接模型…') : '') }}<span v-if="msg.streaming && msg.content" class="ai-caret" aria-hidden="true"></span>
+              </div>
               <p v-if="msg.error" class="ai-bubble-err">{{ msg.error }}</p>
 
               <div v-if="msg.role === 'assistant' && msg.content && !msg.streaming" class="ai-bubble-tools">
@@ -194,7 +199,13 @@
               <n-switch v-model:value="cfg.include_context" />
             </div>
 
-            <n-button type="primary" block :loading="saving" @click="saveConfig">保存接入配置</n-button>
+            <div class="ai-btn-row">
+              <n-button type="primary" :loading="saving" class="ai-btn-grow" @click="saveConfig">保存接入配置</n-button>
+              <n-button secondary :loading="testing" @click="testConnection">测试连接</n-button>
+            </div>
+            <p v-if="testResult" class="ai-test-result" :class="{ ok: testResult.ok, err: !testResult.ok }">
+              {{ testResult.text }}
+            </p>
           </n-form>
         </section>
 
@@ -322,7 +333,7 @@
               <h2>小爱语音接管</h2>
               <small class="ai-sub-note">轮询对话记录、抢占打断原声、支持连续对话免前缀</small>
             </div>
-            <n-switch v-model:value="cfg.voice_takeover" aria-label="开启小爱语音接管" />
+            <n-switch v-model:value="cfg.voice_takeover" aria-label="开启小爱语音接管" @update:value="quickSaveToggle('voice_takeover', $event)" />
           </div>
 
           <n-form label-placement="top" :show-feedback="false" class="ai-form">
@@ -360,6 +371,10 @@
               <div>
                 <span>已接管次数</span>
                 <strong>{{ engineStatus?.trigger_count || 0 }} 次</strong>
+              </div>
+              <div v-if="engineStatus?.last_poll || engineStatus?.last_heard_query" class="ai-voice-heard">
+                <span>最后轮询 {{ formatShortTime(engineStatus?.last_poll) }}</span>
+                <strong>{{ engineStatus?.last_heard_query ? `最近监听：「${engineStatus.last_heard_query}」` : '已连接小米云，等待小爱对话记录…' }}</strong>
               </div>
             </div>
 
@@ -408,6 +423,7 @@ interface UIMessage {
   speaker?: string
   spoken?: boolean
   streaming?: boolean
+  statusText?: string
   error?: string
 }
 
@@ -454,6 +470,8 @@ const selectedSpeaker = ref('')
 const draft = ref('')
 const streaming = ref(false)
 const saving = ref(false)
+const testing = ref(false)
+const testResult = ref<{ ok: boolean; text: string } | null>(null)
 const loadingModels = ref(false)
 const speakingId = ref('')
 const fetchedModels = ref<string[]>([])
@@ -489,7 +507,8 @@ const speakerOptions = computed(() => [
 
 function activeModelLabel(m?: string) {
   if (m === 'deepseek-reasoner') return 'DeepSeek-R1'
-  return 'DeepSeek'
+  if (!m || m === 'deepseek-chat') return 'DeepSeek-V3'
+  return m
 }
 
 function applyTtsPreset(kind: 'edge' | 'siliconflow' | 'openai') {
@@ -626,8 +645,10 @@ async function refreshStatus() {
 async function saveConfig() {
   saving.value = true
   try {
+    const enteredNewKey = Boolean(apiKeyInput.value.trim())
+    const nextEnabled = enteredNewKey && !hasApiKey.value && !cfg.enabled ? true : cfg.enabled
     const data = await saveAIConfig({
-      enabled: cfg.enabled,
+      enabled: nextEnabled,
       base_url: cfg.base_url,
       api_key: apiKeyInput.value.trim() || undefined,
       model: cfg.model,
@@ -660,10 +681,52 @@ async function saveConfig() {
   }
 }
 
-async function quickSaveToggle(field: 'enabled' | 'auto_speak', val: boolean) {
+function formatShortTime(iso?: string): string {
+  if (!iso) return '—'
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return '—'
+  return d.toLocaleTimeString('zh-CN', { hour12: false })
+}
+
+async function testConnection() {
+  if (testing.value) return
+  if (!hasApiKey.value && !apiKeyInput.value.trim()) {
+    testResult.value = { ok: false, text: '请先填写或保存 API Key 再测试连接' }
+    message.warning('请先填写 API Key')
+    return
+  }
+  testing.value = true
+  testResult.value = null
+  const t0 = performance.now()
+  try {
+    const models = await fetchAIModels({
+      base_url: cfg.base_url,
+      api_key: apiKeyInput.value.trim() || undefined,
+    })
+    const ms = Math.round(performance.now() - t0)
+    if (models.length) {
+      fetchedModels.value = models
+      if (!models.includes(cfg.model)) cfg.model = models[0]
+      if (!models.includes(activeModel.value)) activeModel.value = cfg.model
+    }
+    testResult.value = { ok: true, text: `连接成功（${ms} ms · 已识别 ${models.length} 个模型）` }
+    message.success(`DeepSeek 接口连通正常（${ms} ms）`)
+  } catch (e: any) {
+    const reason = e?.response?.data?.detail || e?.message || '连接失败'
+    testResult.value = { ok: false, text: `连接失败：${reason}` }
+    message.error(reason)
+  } finally {
+    testing.value = false
+  }
+}
+
+async function quickSaveToggle(field: 'enabled' | 'auto_speak' | 'voice_takeover', val: boolean) {
   try {
     const data = await saveAIConfig({ [field]: val })
     applyConfigResponse(data)
+    if (field === 'voice_takeover') {
+      message.success(val ? '小爱语音接管已开启' : '小爱语音接管已关闭')
+    }
   } catch (e: any) {
     message.error(e?.response?.data?.detail || '更新失败')
   }
@@ -720,7 +783,8 @@ async function send() {
 
   draft.value = ''
   const userMsg: UIMessage = { id: `u-${Date.now()}`, role: 'user', content: text, source: 'web' }
-  const assistantMsg: UIMessage = {
+  // Use reactive() so streaming mutations trigger immediate Vue re-renders on every chunk.
+  const assistantMsg = reactive<UIMessage>({
     id: `a-${Date.now() + 1}`,
     role: 'assistant',
     content: '',
@@ -728,7 +792,8 @@ async function send() {
     model: activeModel.value,
     source: 'web',
     streaming: true,
-  }
+    statusText: `正在请求 ${activeModel.value}…`,
+  })
   messages.value.push(userMsg, assistantMsg)
   scrollToBottom()
 
@@ -739,6 +804,7 @@ async function send() {
 
   streaming.value = true
   abortController = new AbortController()
+  let receivedAny = false
   try {
     await streamAIChat(
       {
@@ -749,22 +815,45 @@ async function send() {
         include_context: cfg.include_context,
       },
       (ev) => {
-        if (ev.reasoning) assistantMsg.reasoning = (assistantMsg.reasoning || '') + ev.reasoning
-        if (ev.delta) assistantMsg.content += ev.delta
-        if (ev.error) assistantMsg.error = ev.error
+        if (ev.status === 'connecting') {
+          assistantMsg.statusText = `已连接后端，等待 ${ev.model || activeModel.value} 首字返回…`
+        }
+        if (ev.reasoning) {
+          receivedAny = true
+          assistantMsg.statusText = '深度思考中…'
+          assistantMsg.reasoning = (assistantMsg.reasoning || '') + ev.reasoning
+        }
+        if (ev.delta) {
+          receivedAny = true
+          assistantMsg.statusText = '流式输出中'
+          assistantMsg.content += ev.delta
+        }
+        if (ev.error) {
+          receivedAny = true
+          assistantMsg.error = ev.error
+        }
         if (ev.spoken) assistantMsg.spoken = true
         if (ev.speak_error) message.warning(`音箱朗读失败：${ev.speak_error}`)
-        if (ev.done) assistantMsg.streaming = false
+        if (ev.done) {
+          assistantMsg.streaming = false
+          assistantMsg.statusText = ''
+        }
         scrollToBottom()
       },
       abortController.signal,
     )
+    if (!receivedAny && !assistantMsg.error) {
+      assistantMsg.error = '未收到模型回复，请点击右侧「测试连接」或在「日志」页查看调用详情'
+    }
   } catch (e: any) {
     if (e?.name !== 'AbortError') {
       assistantMsg.error = e?.message || '请求失败'
+    } else if (!assistantMsg.content && !assistantMsg.reasoning) {
+      assistantMsg.error = '已手动停止本次生成'
     }
   } finally {
     assistantMsg.streaming = false
+    assistantMsg.statusText = ''
     streaming.value = false
     abortController = null
     scrollToBottom()

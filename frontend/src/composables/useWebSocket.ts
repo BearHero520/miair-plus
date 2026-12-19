@@ -22,6 +22,7 @@ export interface AudioTelemetry {
   bars: number[]
   wave: number[]
   audio_eq_preset?: string
+  audio_eq_bands?: number[]
   audio_loudness?: boolean
   audio_bitrate?: number
 }
@@ -31,8 +32,12 @@ export interface StatusMessage {
   dlna_running: boolean
   renderers_count: number
   audio_eq_preset?: string
+  audio_eq_bands?: number[]
+  audio_eq_profiles?: { id: string; name: string; bands: number[] }[]
   audio_loudness?: boolean
   audio_bitrate?: number
+  multi_room?: { enabled: boolean; speakers: string[] }
+  sleep_timer?: { active: boolean; ends_at?: string; remaining_seconds: number; duration_minutes: number }
   speakers: {
     did: string
     enabled: boolean
@@ -41,6 +46,7 @@ export interface StatusMessage {
     transport_state: string
     current_uri: string
     airplay_active: boolean
+    volume?: number
     /** 正在播放摘要 (旧后端可能不带, 可选) */
     now_playing?: NowPlaying
   }[]

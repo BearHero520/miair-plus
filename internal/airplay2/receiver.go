@@ -403,10 +403,11 @@ func (r *Receiver) bridge(ctx context.Context, o Options, pcm io.Reader, metadat
 					proc = o.Process()
 				}
 				d, e := airplay.NewDecoderWithOptions(audioCtx, o.FFmpeg, airplay.SDP{Codec: "L16", Rate: 44100, Channels: 2}, &audioReady{Writer: live, ready: ready}, airplay.DecoderOptions{
-					Process:    proc,
-					Analyzer:   o.Analyzer,
-					SpeakerDID: o.SpeakerDID,
-					Source:     "airplay2",
+					Process:     proc,
+					ProcessFunc: o.Process,
+					Analyzer:    o.Analyzer,
+					SpeakerDID:  o.SpeakerDID,
+					Source:      "airplay2",
 				})
 				if e != nil {
 					cancel()
