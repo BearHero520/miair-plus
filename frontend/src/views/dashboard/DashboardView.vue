@@ -321,6 +321,26 @@
             清空
           </button>
           <button
+            v-if="rooms.length >= 2"
+            type="button"
+            class="eq-mini-btn"
+            :class="{ active: showDelayControls }"
+            @click="showDelayControls = !showDelayControls"
+          >
+            延迟与码率
+          </button>
+          <button
+            v-if="rooms.length >= 2"
+            type="button"
+            class="eq-mini-btn mr-cal-btn"
+            :class="{ active: calibrationActive }"
+            :disabled="calibrating || (!calibrationActive && multiRoomSelectedRooms.length < 2)"
+            @click="toggleCalibration"
+          >
+            <span v-if="calibrationActive" class="mr-cal-dot" aria-hidden="true"></span>
+            {{ calibrating ? '准备中…' : calibrationActive ? '停止校准' : '节拍校准' }}
+          </button>
+          <button
             v-if="multiRoomActive && anyMultiRoomPlaying"
             type="button"
             class="eq-mini-btn mr-stop-btn"
@@ -344,6 +364,25 @@
       </div>
 
       <template v-else>
+        <div class="mr-cal-collapse" :class="{ open: calibrationActive }">
+          <div class="mr-cal-collapse-inner">
+            <div class="mr-cal-banner" role="status">
+              <div class="mr-cal-text">
+                <strong>节拍校准播放中（4 拍循环「叮—哒—哒—哒」）</strong>
+                <span>听见回声时，把<strong>先出声音箱</strong>（如有线声卡或 5G 音箱）的延迟滑块往右拖，直至合为一声；调整无线音箱后将自动重播对齐。</span>
+              </div>
+              <button
+                type="button"
+                class="eq-mini-btn"
+                :disabled="calibrating"
+                @click="replayCalibration(false)"
+              >
+                重播对齐
+              </button>
+            </div>
+          </div>
+        </div>
+
         <div class="mr-grid" role="group" aria-label="选择参与全屋播放的音箱">
           <div
             v-for="sp in rooms"
@@ -360,11 +399,20 @@
             >
               <div class="mr-card-thumb">
                 <img v-if="getDeviceImageUrl(sp.hardware || '')" :src="getDeviceImageUrl(sp.hardware || '')" :alt="sp.dlna_name" />
+                <n-icon v-else-if="sp.type === 'local'" :size="20"><HardwareChipOutline /></n-icon>
                 <n-icon v-else :size="20"><RadioOutline /></n-icon>
               </div>
               <div class="mr-card-copy">
                 <strong>{{ sp.dlna_name }}</strong>
-                <span>{{ isPlaying(sp) ? '正在播放' : '已就绪' }}</span>
+                <span>
+                  {{
+                    isPlaying(sp)
+                      ? '正在播放'
+                      : sp.type === 'local'
+                        ? '有线声卡 · 无损 PCM'
+                        : '已就绪'
+                  }}{{ sp.type !== 'local' && speakerBitrate(sp) > 0 ? ` · ${speakerBitrate(sp)}k` : '' }}
+                </span>
               </div>
               <span class="mr-check" aria-hidden="true">
                 <svg v-if="isInMultiRoom(sp.did)" viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
@@ -386,10 +434,51 @@
               />
               <span class="mr-vol-val">{{ speakerVolume(sp) }}%</span>
             </div>
+            <div v-if="showSpeakerTuneRows(sp)" class="mr-delay-row" @click.stop>
+              <span class="mr-vol-label">延迟</span>
+              <input
+                type="range"
+                min="0"
+                max="3000"
+                step="25"
+                :value="speakerDelay(sp)"
+                :aria-label="`${sp.dlna_name} 全屋同步延迟`"
+                class="mr-vol-range mr-delay-range"
+                @input="onSpeakerDelayInput(sp, ($event.target as HTMLInputElement).value)"
+              />
+              <span class="mr-delay-val">{{ speakerDelay(sp) }}ms</span>
+              <button
+                v-if="speakerDelay(sp) > 0"
+                type="button"
+                class="mr-delay-reset"
+                title="重置延迟为 0 ms"
+                :aria-label="`重置 ${sp.dlna_name} 延迟`"
+                @click="resetSpeakerDelay(sp)"
+              >
+                ×
+              </button>
+            </div>
+            <div v-if="showSpeakerTuneRows(sp)" class="mr-bitrate-row" @click.stop>
+              <span class="mr-vol-label">码率</span>
+              <span v-if="sp.type === 'local'" class="mr-pcm-tag">无损 PCM 直出</span>
+              <div v-else class="mr-bitrate-pills" role="group" :aria-label="`${sp.dlna_name} 专属码率`">
+                <button
+                  v-for="opt in speakerBitrateOptions"
+                  :key="opt.value"
+                  type="button"
+                  class="mr-br-chip"
+                  :class="{ active: speakerBitrate(sp) === opt.value }"
+                  :disabled="savingBitrate[sp.did]"
+                  @click="updateSpeakerBitrate(sp, opt.value)"
+                >
+                  {{ opt.label }}
+                </button>
+              </div>
+            </div>
           </div>
         </div>
         <p class="mr-foot">
-          开启后，向所选任意音箱投送 DLNA / AirPlay / AirPlay 2 / 小米妙播，其余选中音箱将并发同步开播、暂停与切歌；USB 声卡与小爱音箱混播时，可在「音箱」页微调全屋同步延迟补偿（ms）。
+          开启后自动启用齐步发车门闩与抗抖动大缓冲；可点「延迟与码率」为强设备单独设 320k、为 2.4G 弱设备设 128k（全屋按需分档编码、统一对齐发车），混用有线 / 5G / 2.4G 时点「节拍校准」向右微调先出声音箱即可。
         </p>
       </template>
     </section>
@@ -446,8 +535,8 @@ import { RefreshOutline, RadioOutline, HardwareChipOutline } from '@vicons/ionic
 import AudioVisualizer from '@/components/AudioVisualizer.vue'
 import GlassSegmented, { type SegmentedOption } from '@/components/GlassSegmented.vue'
 import { useWebSocket, type StatusMessage } from '@/composables/useWebSocket'
-import { fetchStatus, saveSettings, setSleepTimer, stopMultiRoom, type EQProfile, type MultiRoomConfig, type SleepTimerState, type SystemStatus } from '@/api/system'
-import { controlSpeaker, setSpeakerVolume } from '@/api/speakers'
+import { fetchStatus, saveSettings, setSleepTimer, startMultiRoomCalibration, stopMultiRoom, stopMultiRoomCalibration, type EQProfile, type MultiRoomConfig, type SleepTimerState, type SystemStatus } from '@/api/system'
+import { controlSpeaker, setSpeakerBitrate, setSpeakerDelay, setSpeakerVolume } from '@/api/speakers'
 import { useAppStore } from '@/stores/app'
 import { getDeviceImageUrl } from '@/utils/deviceModel'
 
@@ -472,13 +561,28 @@ const multiRoomEnabled = ref(false)
 const multiRoomSpeakers = ref<string[]>([])
 const savingMultiRoom = ref(false)
 const stoppingMultiRoom = ref(false)
+const calibrationActive = ref(false)
+const calibrating = ref(false)
+const showDelayControls = ref(false)
 const controlling = ref(false)
 const savingSleep = ref(false)
 const sleepEndsAtMs = ref(0)
 const sleepDurationMin = ref(0)
 const nowTick = ref(Date.now())
 const localVolumes = ref<Record<string, number>>({})
+const localDelays = ref<Record<string, number>>({})
+const localBitrates = ref<Record<string, number>>({})
+const savingBitrate = ref<Record<string, boolean>>({})
+const speakerBitrateOptions = [
+  { label: '全局', value: 0 },
+  { label: '128k', value: 128 },
+  { label: '192k', value: 192 },
+  { label: '256k', value: 256 },
+  { label: '320k', value: 320 },
+] as const
 const volTimers = new Map<string, ReturnType<typeof setTimeout>>()
+const delayTimers = new Map<string, ReturnType<typeof setTimeout>>()
+let calRestartTimer: ReturnType<typeof setTimeout> | undefined
 let bandSaveTimer: ReturnType<typeof setTimeout> | undefined
 
 const sleepOptions: SegmentedOption[] = [
@@ -595,6 +699,9 @@ watch(
     if (s.multi_room && !savingMultiRoom.value) {
       multiRoomEnabled.value = Boolean(s.multi_room.enabled)
       multiRoomSpeakers.value = Array.isArray(s.multi_room.speakers) ? [...s.multi_room.speakers] : []
+    }
+    if (typeof s.calibration_active === 'boolean' && !calibrating.value) {
+      calibrationActive.value = s.calibration_active
     }
     if (s.sleep_timer && !savingSleep.value) {
       applySleepState(s.sleep_timer)
@@ -723,13 +830,19 @@ async function toggleMultiRoomSpeaker(did: string) {
 async function selectAllMultiRoom() {
   const all = rooms.value.map((r) => r.did)
   multiRoomSpeakers.value = all
-  await persistMultiRoom({ enabled: multiRoomEnabled.value, speakers: all }, `已全选 ${all.length} 台音箱`)
+  await persistMultiRoom(
+    { enabled: multiRoomEnabled.value, speakers: all },
+    `已全选 ${all.length} 台音箱`,
+  )
 }
 
 async function clearMultiRoom() {
   multiRoomSpeakers.value = []
   multiRoomEnabled.value = false
-  await persistMultiRoom({ enabled: false, speakers: [] }, '已清空全屋播放成员')
+  await persistMultiRoom(
+    { enabled: false, speakers: [] },
+    '已清空全屋播放成员',
+  )
 }
 
 async function stopAllMultiRoom() {
@@ -737,12 +850,123 @@ async function stopAllMultiRoom() {
   stoppingMultiRoom.value = true
   try {
     const res = await stopMultiRoom()
+    calibrationActive.value = false
     message.info(`已发送停止指令至 ${res.stopped || multiRoomSelectedRooms.value.length} 台音箱`)
   } catch (e: any) {
     message.error(e?.response?.data?.detail || '一键停止失败')
   } finally {
     stoppingMultiRoom.value = false
   }
+}
+
+async function toggleCalibration() {
+  if (calibrating.value) return
+  if (calibrationActive.value) {
+    calibrating.value = true
+    if (calRestartTimer) {
+      clearTimeout(calRestartTimer)
+      calRestartTimer = undefined
+    }
+    try {
+      await stopMultiRoomCalibration()
+      calibrationActive.value = false
+      message.info('已停止节拍校准')
+    } catch (e: any) {
+      message.error(e?.response?.data?.detail || '停止校准失败')
+    } finally {
+      calibrating.value = false
+    }
+    return
+  }
+  showDelayControls.value = true
+  await replayCalibration()
+}
+
+async function replayCalibration(silent = false) {
+  if (calibrating.value) return
+  calibrating.value = true
+  try {
+    const res = await startMultiRoomCalibration()
+    calibrationActive.value = Boolean(res.calibration_active ?? true)
+    if (!silent) {
+      message.success(res.message || `已在 ${res.started} 台音箱同步播放节拍校准音`)
+    }
+  } catch (e: any) {
+    calibrationActive.value = false
+    message.error(e?.response?.data?.detail || '启动节拍校准失败')
+  } finally {
+    calibrating.value = false
+  }
+}
+
+function speakerDelay(sp: RoomSpeaker): number {
+  const local = localDelays.value[sp.did]
+  if (typeof local === 'number') return local
+  return typeof sp.delay_ms === 'number' ? sp.delay_ms : 0
+}
+
+function speakerBitrate(sp: RoomSpeaker): number {
+  const local = localBitrates.value[sp.did]
+  if (typeof local === 'number') return local
+  return typeof sp.bitrate === 'number' ? sp.bitrate : 0
+}
+
+function showSpeakerTuneRows(sp: RoomSpeaker): boolean {
+  return showDelayControls.value || calibrationActive.value || speakerDelay(sp) > 0 || speakerBitrate(sp) > 0
+}
+
+async function updateSpeakerBitrate(sp: RoomSpeaker, br: number) {
+  if (savingBitrate.value[sp.did] || speakerBitrate(sp) === br) return
+  localBitrates.value = { ...localBitrates.value, [sp.did]: br }
+  savingBitrate.value = { ...savingBitrate.value, [sp.did]: true }
+  try {
+    await setSpeakerBitrate(sp.did, br)
+    message.success(
+      br === 0
+        ? `「${sp.dlna_name}」已恢复跟随全局码率（新会话生效）`
+        : `「${sp.dlna_name}」专属码率已设为 ${br}k（新会话生效）`,
+    )
+  } catch (e: any) {
+    message.error(e?.response?.data?.detail || '专属码率保存失败')
+  } finally {
+    savingBitrate.value = { ...savingBitrate.value, [sp.did]: false }
+    const next = { ...localBitrates.value }
+    delete next[sp.did]
+    localBitrates.value = next
+  }
+}
+
+function onSpeakerDelayInput(sp: RoomSpeaker, raw: string) {
+  const snapped = Math.max(0, Math.min(3000, Math.round((Number(raw) || 0) / 25) * 25))
+  localDelays.value = { ...localDelays.value, [sp.did]: snapped }
+  const prev = delayTimers.get(sp.did)
+  if (prev) clearTimeout(prev)
+  delayTimers.set(
+    sp.did,
+    setTimeout(async () => {
+      delayTimers.delete(sp.did)
+      try {
+        await setSpeakerDelay(sp.did, snapped, sp.type === 'local' ? false : undefined)
+        if (calibrationActive.value && sp.type !== 'local') {
+          if (calRestartTimer) clearTimeout(calRestartTimer)
+          calRestartTimer = setTimeout(() => {
+            calRestartTimer = undefined
+            if (calibrationActive.value) void replayCalibration(true)
+          }, 700)
+        }
+      } catch (e: any) {
+        message.error(e?.response?.data?.detail || '延迟微调保存失败')
+      } finally {
+        const next = { ...localDelays.value }
+        delete next[sp.did]
+        localDelays.value = next
+      }
+    }, 220),
+  )
+}
+
+function resetSpeakerDelay(sp: RoomSpeaker) {
+  onSpeakerDelayInput(sp, '0')
 }
 
 function speakerVolume(sp: RoomSpeaker): number {
@@ -937,6 +1161,9 @@ async function refresh() {
       multiRoomEnabled.value = Boolean(data.multi_room.enabled)
       multiRoomSpeakers.value = Array.isArray(data.multi_room.speakers) ? [...data.multi_room.speakers] : []
     }
+    if (typeof data.calibration_active === 'boolean' && !calibrating.value) {
+      calibrationActive.value = data.calibration_active
+    }
     if (data.sleep_timer && !savingSleep.value) {
       applySleepState(data.sleep_timer)
     }
@@ -961,7 +1188,10 @@ onUnmounted(() => {
   clearInterval(timer)
   clearInterval(countdownTick)
   if (bandSaveTimer) clearTimeout(bandSaveTimer)
+  if (calRestartTimer) clearTimeout(calRestartTimer)
   for (const t of volTimers.values()) clearTimeout(t)
   volTimers.clear()
+  for (const t of delayTimers.values()) clearTimeout(t)
+  delayTimers.clear()
 })
 </script>

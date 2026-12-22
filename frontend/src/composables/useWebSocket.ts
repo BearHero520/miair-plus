@@ -41,6 +41,7 @@ export interface StatusMessage {
   audio_loudness?: boolean
   audio_bitrate?: number
   multi_room?: { enabled: boolean; speakers: string[] }
+  calibration_active?: boolean
   sleep_timer?: { active: boolean; ends_at?: string; remaining_seconds: number; duration_minutes: number }
   speakers: {
     did: string
@@ -51,6 +52,8 @@ export interface StatusMessage {
     audio_device?: string
     audio_bus?: string
     delay_ms?: number
+    auto_delay?: boolean
+    bitrate?: number
     transport_state: string
     current_uri: string
     airplay_active: boolean

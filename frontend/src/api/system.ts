@@ -10,6 +10,7 @@ export interface SpeakerSetting {
   audio_bus?: string
   delay_ms?: number
   auto_delay?: boolean
+  bitrate?: number
   enabled: boolean
   compatibility_mode: boolean
 }
@@ -95,6 +96,16 @@ export async function stopMultiRoom(): Promise<{ ok: boolean; stopped: number }>
   return data
 }
 
+export async function startMultiRoomCalibration(): Promise<{ ok: boolean; started: number; calibration_active: boolean; message?: string }> {
+  const { data } = await http.post('/multiroom/calibrate')
+  return data
+}
+
+export async function stopMultiRoomCalibration(): Promise<{ ok: boolean; stopped: number; calibration_active: boolean }> {
+  const { data } = await http.post('/multiroom/calibrate/stop')
+  return data
+}
+
 export async function setSleepTimer(minutes: number): Promise<{ ok: boolean; sleep_timer: SleepTimerState }> {
   const { data } = await http.post('/sleep_timer', { minutes })
   return data
@@ -112,6 +123,7 @@ export interface SystemStatus {
   audio_loudness?: boolean
   audio_bitrate?: number
   multi_room?: MultiRoomConfig
+  calibration_active?: boolean
   sleep_timer?: SleepTimerState
   version: string
   dlna_running: boolean

@@ -391,6 +391,10 @@ func (ss *session) handle(method string, h textproto.MIMEHeader, body []byte) (i
 		} else {
 			ss.stream = ""
 		}
+		var extraOutputs []media.BitrateTier
+		if ss.live != nil {
+			extraOutputs = ss.live.ExtraTiers()
+		}
 		decoder, err := NewDecoderWithOptions(ss.ctx, ss.server.ffmpeg, ss.sdp, outWriter, DecoderOptions{
 			Process:      proc,
 			ProcessFunc:  procFn,
@@ -398,6 +402,7 @@ func (ss *session) handle(method string, h textproto.MIMEHeader, body []byte) (i
 			SpeakerDID:   speakerDID,
 			Source:       "airplay",
 			RawPCMWriter: rawPCMWriter,
+			ExtraOutputs: extraOutputs,
 		})
 		if err != nil {
 			return 500, result, nil

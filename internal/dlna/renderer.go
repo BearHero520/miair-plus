@@ -31,6 +31,7 @@ type Snapshot struct {
 	AudioBus      string     `json:"audio_bus,omitempty"`
 	DelayMS       int        `json:"delay_ms,omitempty"`
 	AutoDelay     bool       `json:"auto_delay,omitempty"`
+	Bitrate       int        `json:"bitrate,omitempty"`
 	Enabled       bool       `json:"enabled"`
 	Compatibility bool       `json:"compatibility_mode"`
 	UDN           string     `json:"udn"`
@@ -116,7 +117,7 @@ func (r *Renderer) Snapshot() Snapshot {
 			source = "airplay"
 		}
 	}
-	return Snapshot{DID: r.cfg.DID, Name: r.cfg.Name, DLNAName: r.cfg.DisplayName(), Hardware: r.cfg.Hardware, Type: r.cfg.Type, AudioDevice: r.cfg.AudioDevice, AudioBus: r.cfg.AudioBus, DelayMS: r.cfg.DelayMS, AutoDelay: r.cfg.AutoDelay, Enabled: r.cfg.Enabled, Compatibility: r.cfg.Compatibility, UDN: UUID(r.cfg.DID), State: r.state, URI: r.uri, AirPlay: r.airplay, Client: r.airClient, Volume: r.volume, Mute: r.mute, Position: r.positionLocked(), Duration: r.duration, Metadata: r.metadata, NextURI: r.nextURI, NameSync: "synced", Error: r.lastError, NowPlaying: NowPlaying{Playing: r.state == "PLAYING", Source: source, Title: r.title, Artist: r.artist, Client: r.airClient}}
+	return Snapshot{DID: r.cfg.DID, Name: r.cfg.Name, DLNAName: r.cfg.DisplayName(), Hardware: r.cfg.Hardware, Type: r.cfg.Type, AudioDevice: r.cfg.AudioDevice, AudioBus: r.cfg.AudioBus, DelayMS: r.cfg.DelayMS, AutoDelay: r.cfg.AutoDelay, Bitrate: r.cfg.Bitrate, Enabled: r.cfg.Enabled, Compatibility: r.cfg.Compatibility, UDN: UUID(r.cfg.DID), State: r.state, URI: r.uri, AirPlay: r.airplay, Client: r.airClient, Volume: r.volume, Mute: r.mute, Position: r.positionLocked(), Duration: r.duration, Metadata: r.metadata, NextURI: r.nextURI, NameSync: "synced", Error: r.lastError, NowPlaying: NowPlaying{Playing: r.state == "PLAYING", Source: source, Title: r.title, Artist: r.artist, Client: r.airClient}}
 }
 func (r *Renderer) invalidateLocked() {
 	r.generation++
@@ -272,15 +273,25 @@ func (r *Renderer) playAt(ctx context.Context, generation uint64) error {
 	metadata := r.metadata
 	r.mu.Unlock()
 	peers := r.peers()
+	syncID := ""
+	masterTarget := target
+	if len(peers) > 0 {
+		syncID = fmt.Sprintf("dlna-%d", time.Now().UnixNano())
+		if r.proxy != nil {
+			r.proxy.RegisterSync(syncID, 1+len(peers), 1200*time.Millisecond)
+		}
+		masterTarget = media.AppendSpeakerParam(target, r.Config().DID, syncID)
+	}
 	var wg sync.WaitGroup
 	for _, peer := range peers {
 		wg.Add(1)
-		go func(pr *Renderer) {
+		peerTarget := media.AppendSpeakerParam(target, peer.Config().DID, syncID)
+		go func(pr *Renderer, pt string) {
 			defer wg.Done()
-			if perr := pr.PlayURIAsPeer(ctx, uri, metadata, target); perr != nil {
+			if perr := pr.PlayURIAsPeer(ctx, uri, metadata, pt); perr != nil {
 				diagnostics.Event("warn", "全屋播放", "成员音箱同步开播失败", map[string]string{"音箱": pr.Config().DisplayName(), "原因": perr.Error()})
 			}
-		}(peer)
+		}(peer, peerTarget)
 	}
 	err = r.commandAt(ctx, generation, func(ctx context.Context, s config.Speaker) error {
 		r.mu.Lock()
@@ -290,7 +301,7 @@ func (r *Renderer) playAt(ctx context.Context, generation uint64) error {
 		if already {
 			return nil
 		}
-		if err := r.controller.Play(ctx, s, target); err != nil {
+		if err := r.controller.Play(ctx, s, masterTarget); err != nil {
 			return err
 		}
 		_ = r.controller.Volume(ctx, s, volume)
@@ -439,6 +450,10 @@ func (r *Renderer) StartAirPlay(ctx context.Context, stream, client string) erro
 		peerStream = strings.TrimPrefix(stream, "direct+")
 	}
 	peers := r.peers()
+	masterStream := peerStream
+	if !directLocal && peerStream != "" && len(peers) > 0 {
+		masterStream = media.AppendSpeakerParam(peerStream, r.Config().DID, "")
+	}
 	var wg sync.WaitGroup
 	if peerStream != "" {
 		for _, peer := range peers {
@@ -463,7 +478,7 @@ func (r *Renderer) StartAirPlay(ctx context.Context, stream, client string) erro
 		}
 		r.mu.Unlock()
 		if !directLocal {
-			if err := r.controller.Play(ctx, s, peerStream); err != nil {
+			if err := r.controller.Play(ctx, s, masterStream); err != nil {
 				return err
 			}
 		}
@@ -579,7 +594,7 @@ func (r *Renderer) StartAirPlayAsPeer(ctx context.Context, stream, client string
 	generation := r.generation
 	r.mu.Unlock()
 	return r.commandAt(ctx, generation, func(ctx context.Context, s config.Speaker) error {
-		return r.controller.Play(ctx, s, stream)
+		return r.controller.Play(ctx, s, media.AppendSpeakerParam(stream, s.DID, ""))
 	}, func() {
 		r.airplay = true
 		r.airClient = client
@@ -618,6 +633,32 @@ func (r *Renderer) PlayURIAsPeer(ctx context.Context, uri, metadata, proxiedURL 
 	r.mu.Unlock()
 	return r.commandAt(ctx, generation, func(ctx context.Context, s config.Speaker) error {
 		return r.controller.Play(ctx, s, proxiedURL)
+	}, func() {
+		r.state = "PLAYING"
+		r.started = time.Now()
+		r.groupFollower = true
+	})
+}
+
+// PlayCalibration starts a synchronized beat-alignment calibration clip on this speaker.
+func (r *Renderer) PlayCalibration(ctx context.Context, streamURL string) error {
+	r.mu.Lock()
+	r.invalidateLocked()
+	generation := r.generation
+	r.uri = ""
+	r.metadata = ""
+	r.nextURI = ""
+	r.nextMeta = ""
+	r.position = 0
+	r.started = time.Time{}
+	r.airplay = false
+	r.airplayStream = ""
+	r.title = "节拍校准"
+	r.artist = "全屋同步对齐"
+	r.duration = 48
+	r.mu.Unlock()
+	return r.commandAt(ctx, generation, func(ctx context.Context, s config.Speaker) error {
+		return r.controller.Play(ctx, s, streamURL)
 	}, func() {
 		r.state = "PLAYING"
 		r.started = time.Now()

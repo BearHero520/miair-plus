@@ -23,6 +23,7 @@ type Speaker struct {
 	AudioBus      string `json:"audio_bus,omitempty"`
 	DelayMS       int    `json:"delay_ms,omitempty"`
 	AutoDelay     bool   `json:"auto_delay,omitempty"`
+	Bitrate       int    `json:"bitrate,omitempty"`
 	Enabled       bool   `json:"enabled"`
 	Compatibility bool   `json:"compatibility_mode"`
 }

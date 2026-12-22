@@ -10,6 +10,7 @@ export interface SpeakerStatus {
   audio_bus?: string
   delay_ms?: number
   auto_delay?: boolean
+  bitrate?: number
   enabled: boolean
   compatibility_mode: boolean
   udn: string
@@ -49,6 +50,7 @@ export interface SavedLocalSpeaker {
   audio_bus?: string
   delay_ms?: number
   auto_delay?: boolean
+  bitrate?: number
   enabled: boolean
 }
 
@@ -152,10 +154,13 @@ export async function calibrateLocalAudioDelay(did: string): Promise<LocalDelayC
 }
 
 export async function setSpeakerDelay(did: string, delayMs: number, autoDelay?: boolean) {
-  const patch: Record<string, unknown> = { delay_ms: delayMs }
-  if (typeof autoDelay === 'boolean') patch.auto_delay = autoDelay
-  const { data } = await http.post('/settings', {
-    speakers: { [did]: patch },
-  })
+  const payload: Record<string, unknown> = { delay_ms: delayMs }
+  if (typeof autoDelay === 'boolean') payload.auto_delay = autoDelay
+  const { data } = await http.post(`/speakers/${encodeURIComponent(did)}/delay`, payload)
+  return data
+}
+
+export async function setSpeakerBitrate(did: string, bitrate: number) {
+  const { data } = await http.post(`/speakers/${encodeURIComponent(did)}/bitrate`, { bitrate })
   return data
 }

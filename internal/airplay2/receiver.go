@@ -423,7 +423,7 @@ func (r *Receiver) bridge(ctx context.Context, o Options, pcm io.Reader, metadat
 				var outWriter io.Writer
 				streamArg := ""
 				if o.DirectPCM == nil || hasPeers {
-					live = media.NewLive(512*1024, "audio/mpeg")
+					live = media.NewLive(2<<20, "audio/mpeg")
 					url, remove := o.Publish(live)
 					unpublish = remove
 					if o.DirectPCM != nil {
@@ -431,13 +431,21 @@ func (r *Receiver) bridge(ctx context.Context, o Options, pcm io.Reader, metadat
 					} else {
 						streamArg = url
 					}
-					outWriter = &audioReady{Writer: live, ready: ready}
+					minReady := 1
+					if hasPeers {
+						minReady = 8192
+					}
+					outWriter = &audioReady{Writer: live, ready: ready, minBytes: minReady}
 				} else {
 					close(ready)
 				}
 				var proc media.AudioProcess
 				if o.Process != nil {
 					proc = o.Process()
+				}
+				var extraOutputs []media.BitrateTier
+				if live != nil {
+					extraOutputs = live.ExtraTiers()
 				}
 				d, e := airplay.NewDecoderWithOptions(audioCtx, o.FFmpeg, airplay.SDP{Codec: "L16", Rate: 44100, Channels: 2}, outWriter, airplay.DecoderOptions{
 					Process:      proc,
@@ -446,6 +454,7 @@ func (r *Receiver) bridge(ctx context.Context, o Options, pcm io.Reader, metadat
 					SpeakerDID:   o.SpeakerDID,
 					Source:       "airplay2",
 					RawPCMWriter: rawPCMWriter,
+					ExtraOutputs: extraOutputs,
 				})
 				if e != nil {
 					cancel()
@@ -545,17 +554,26 @@ func (r *Receiver) bridge(ctx context.Context, o Options, pcm io.Reader, metadat
 	}
 }
 
-// Cloud playback begins only once the decoder has emitted actual MP3 bytes.
+// Cloud playback begins only once the decoder has emitted enough MP3 bytes.
 type audioReady struct {
 	io.Writer
-	ready chan struct{}
-	once  sync.Once
+	ready    chan struct{}
+	once     sync.Once
+	minBytes int
+	written  int
 }
 
 func (w *audioReady) Write(p []byte) (int, error) {
 	n, e := w.Writer.Write(p)
 	if n > 0 {
-		w.once.Do(func() { close(w.ready) })
+		w.written += n
+		threshold := w.minBytes
+		if threshold < 1 {
+			threshold = 1
+		}
+		if w.written >= threshold {
+			w.once.Do(func() { close(w.ready) })
+		}
 	}
 	return n, e
 }

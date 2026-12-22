@@ -25,23 +25,63 @@ type Entry struct {
 	URL     string
 	Expires time.Time
 }
+type syncEntry struct {
+	barrier *SyncBarrier
+	expires time.Time
+}
+
 type Proxy struct {
-	mu      sync.Mutex
-	entries map[string]Entry
-	secret  []byte
-	Base    string
-	Client  *http.Client
-	slots   chan struct{}
+	mu          sync.Mutex
+	entries     map[string]Entry
+	barriers    map[string]syncEntry
+	secret      []byte
+	Base        string
+	Client      *http.Client
+	slots       chan struct{}
+	DelayLookup func(did string) int
 }
 
 func NewProxy(base, secret string) *Proxy {
 	transport := &http.Transport{DialContext: safeDial, ResponseHeaderTimeout: 15 * time.Second, IdleConnTimeout: 60 * time.Second, MaxIdleConns: 32, MaxIdleConnsPerHost: 8, DisableCompression: true}
-	return &Proxy{entries: map[string]Entry{}, secret: []byte(secret), Base: base, Client: &http.Client{Transport: transport, CheckRedirect: func(r *http.Request, via []*http.Request) error {
+	return &Proxy{entries: map[string]Entry{}, barriers: map[string]syncEntry{}, secret: []byte(secret), Base: base, Client: &http.Client{Transport: transport, CheckRedirect: func(r *http.Request, via []*http.Request) error {
 		if len(via) > 5 {
 			return errors.New("too many redirects")
 		}
 		return ValidateURL(r.URL.String())
 	}}, slots: make(chan struct{}, 16)}
+}
+
+// RegisterSync creates a bounded multi-room SyncBarrier for a DLNA playback group.
+func (p *Proxy) RegisterSync(syncID string, expected int, timeout time.Duration) {
+	if syncID == "" || expected < 2 {
+		return
+	}
+	now := time.Now()
+	p.mu.Lock()
+	for k, v := range p.barriers {
+		if v.expires.Before(now) {
+			v.barrier.Close()
+			delete(p.barriers, k)
+		}
+	}
+	p.barriers[syncID] = syncEntry{
+		barrier: NewSyncBarrier(expected, timeout),
+		expires: now.Add(2 * time.Minute),
+	}
+	p.mu.Unlock()
+}
+
+func (p *Proxy) lookupBarrier(syncID string) *SyncBarrier {
+	if syncID == "" {
+		return nil
+	}
+	p.mu.Lock()
+	se, ok := p.barriers[syncID]
+	p.mu.Unlock()
+	if !ok || time.Now().After(se.expires) {
+		return nil
+	}
+	return se.barrier
 }
 func ValidateURL(raw string) error {
 	u, err := url.Parse(raw)
@@ -136,6 +176,35 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "audio source rejected request", resp.StatusCode)
 		return
 	}
+	// Coordinate multi-room DLNA speakers AFTER the upstream CDN handshake completes
+	// so all members begin receiving byte 0 simultaneously (plus optional per-speaker offset).
+	if r.Method == "GET" && !IsRangeProbe(r.Header.Get("Range")) {
+		syncID := r.URL.Query().Get("sync")
+		sp := r.URL.Query().Get("sp")
+		if b := p.lookupBarrier(syncID); b != nil {
+			key := sp
+			if key == "" {
+				key = r.RemoteAddr
+			}
+			if _, _, err := b.Wait(ctx, key, nil); err != nil {
+				return
+			}
+		}
+		if p.DelayLookup != nil && sp != "" && syncID != "" {
+			if delayMS := p.DelayLookup(sp); delayMS > 0 {
+				if delayMS > 3000 {
+					delayMS = 3000
+				}
+				timer := time.NewTimer(time.Duration(delayMS) * time.Millisecond)
+				select {
+				case <-timer.C:
+				case <-ctx.Done():
+					timer.Stop()
+					return
+				}
+			}
+		}
+	}
 	for _, k := range []string{"Content-Type", "Content-Length", "Content-Range", "Accept-Ranges", "ETag", "Last-Modified"} {
 		if v := resp.Header.Get(k); v != "" {
 			w.Header().Set(k, v)
@@ -159,27 +228,118 @@ type LiveTelemetry struct {
 	LastConnectAt   time.Time
 }
 
+// BitrateTier pairs an MP3 bitrate (kbps) with its dedicated Live ring buffer
+// for heterogeneous multi-room streaming (e.g. 320k for 5G speakers + 128k for 2.4G).
+type BitrateTier struct {
+	Bitrate int
+	Live    *Live
+}
+
+// BitrateWindowBytes converts a target pre-buffer duration (ms) at bitrateKbps
+// into bytes so multiple bitrate tiers rewind to the exact same musical timestamp.
+func BitrateWindowBytes(bitrateKbps, targetMS int) int64 {
+	if bitrateKbps <= 0 {
+		bitrateKbps = 192
+	}
+	if targetMS <= 0 {
+		targetMS = 1500
+	}
+	b := int64(bitrateKbps) * 1000 / 8 * int64(targetMS) / 1000
+	if b < 16384 {
+		b = 16384
+	}
+	return b
+}
+
 // Live is a fixed-size ring. Slow consumers are disconnected instead of growing
 // memory or blocking the audio decoder. Absolute offsets survive wraparound.
 type Live struct {
-	mu        sync.Mutex
-	data      []byte
-	end       int64
-	changed   chan struct{}
-	closed    bool
-	mime      string
-	clients   int
-	startLag  int64
-	firstRTT  time.Duration
-	lastConn  time.Time
-	onConnect func(LiveTelemetry)
+	mu           sync.Mutex
+	data         []byte
+	end          int64
+	changed      chan struct{}
+	closed       bool
+	mime         string
+	clients      int
+	startLag     int64
+	firstRTT     time.Duration
+	lastConn     time.Time
+	onConnect    func(LiveTelemetry)
+	startWindow  int64
+	barrier      *SyncBarrier
+	delayFn      func(did string) int
+	anchorLocked bool
+	sharedAnchor int64
+	tiers        map[int]*Live
+	extraTiers   []BitrateTier
+	tierSelect   func(did string) int
 }
 
 func NewLive(bytes int, mime string) *Live {
 	if bytes < 65536 {
 		bytes = 65536
 	}
-	return &Live{data: make([]byte, bytes), changed: make(chan struct{}), mime: mime}
+	return &Live{data: make([]byte, bytes), changed: make(chan struct{}), mime: mime, startWindow: 16384}
+}
+
+// SetSyncOptions configures multi-room start coordination, initial pre-buffer
+// window, and per-speaker release offset (ms) on this live stream.
+func (l *Live) SetSyncOptions(expected int, startWindow int64, barrierTimeout time.Duration, delayFn func(did string) int) {
+	var b *SyncBarrier
+	if expected >= 2 {
+		b = NewSyncBarrier(expected, barrierTimeout)
+	}
+	l.SetSharedSync(b, startWindow, delayFn)
+}
+
+// SetSharedSync attaches a (possibly shared across multiple bitrate tiers)
+// SyncBarrier, time-matched startWindow, and per-speaker release offset lookup.
+func (l *Live) SetSharedSync(barrier *SyncBarrier, startWindow int64, delayFn func(did string) int) {
+	l.mu.Lock()
+	if startWindow >= 4096 {
+		l.startWindow = startWindow
+	}
+	l.barrier = barrier
+	l.delayFn = delayFn
+	l.anchorLocked = false
+	l.sharedAnchor = 0
+	l.mu.Unlock()
+}
+
+// SetBitrateTiers registers secondary bitrate Live rings routed automatically by ?sp=<did>.
+func (l *Live) SetBitrateTiers(primaryBitrate int, extras []BitrateTier, selectBitrate func(did string) int) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if len(extras) == 0 || selectBitrate == nil {
+		l.tiers = nil
+		l.extraTiers = nil
+		l.tierSelect = nil
+		return
+	}
+	tiers := map[int]*Live{primaryBitrate: l}
+	extraCopy := make([]BitrateTier, 0, len(extras))
+	for _, t := range extras {
+		if t.Live == nil || t.Live == l || t.Bitrate <= 0 {
+			continue
+		}
+		tiers[t.Bitrate] = t.Live
+		extraCopy = append(extraCopy, t)
+	}
+	l.tiers = tiers
+	l.extraTiers = extraCopy
+	l.tierSelect = selectBitrate
+}
+
+// ExtraTiers returns secondary bitrate rings attached to this primary Live stream.
+func (l *Live) ExtraTiers() []BitrateTier {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if len(l.extraTiers) == 0 {
+		return nil
+	}
+	out := make([]BitrateTier, len(l.extraTiers))
+	copy(out, l.extraTiers)
+	return out
 }
 
 func (l *Live) SetOnConnect(fn func(LiveTelemetry)) {
@@ -219,17 +379,60 @@ func (l *Live) Write(p []byte) (int, error) {
 }
 func (l *Live) Close() {
 	l.mu.Lock()
-	defer l.mu.Unlock()
+	b := l.barrier
+	extras := append([]BitrateTier(nil), l.extraTiers...)
 	if !l.closed {
 		l.closed = true
 		close(l.changed)
 	}
+	l.mu.Unlock()
+	if b != nil {
+		b.Close()
+	}
+	for _, t := range extras {
+		if t.Live != nil {
+			t.Live.Close()
+		}
+	}
 }
 func (l *Live) Size() int64 { l.mu.Lock(); defer l.mu.Unlock(); return l.end }
+func (l *Live) lockReleaseAnchorLocked(startWindow int64) int64 {
+	if l.anchorLocked {
+		return l.sharedAnchor
+	}
+	oldest := l.end - int64(len(l.data))
+	if oldest < 0 {
+		oldest = 0
+	}
+	raw := oldest
+	if l.end > startWindow {
+		raw = l.end - startWindow
+		if raw < oldest {
+			raw = oldest
+		}
+	}
+	l.sharedAnchor = FindMP3FrameSync(l.data, oldest, raw, l.end)
+	l.anchorLocked = true
+	return l.sharedAnchor
+}
+
 func (l *Live) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method != "GET" && r.Method != "HEAD" {
 		w.WriteHeader(405)
 		return
+	}
+	// Route speaker to its dedicated bitrate tier ring when multi-bitrate streaming is active.
+	l.mu.Lock()
+	tierSelect := l.tierSelect
+	tiers := l.tiers
+	l.mu.Unlock()
+	if tierSelect != nil && len(tiers) > 0 {
+		if sp := r.URL.Query().Get("sp"); sp != "" {
+			if target := tiers[tierSelect(sp)]; target != nil && target != l {
+				target.ServeHTTP(w, r)
+				return
+			}
+		}
 	}
 	w.Header().Set("Content-Type", l.mime)
 	w.Header().Set("Cache-Control", "no-store")
@@ -239,16 +442,17 @@ func (l *Live) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(200)
 		return
 	}
-	const liveStartWindow = 16384
-	cursor := int64(0)
-	started := false
-	firstFlushed := false
-	var firstWriteAt time.Time
-	var initialLagBytes int64
 	l.mu.Lock()
+	startWindow := l.startWindow
+	if startWindow <= 0 {
+		startWindow = 16384
+	}
+	barrier := l.barrier
+	delayFn := l.delayFn
 	l.clients++
 	l.mu.Unlock()
-	diagnostics.Event("info", "音频流", "播放器开始拉取实时音频", map[string]string{"客户端": r.RemoteAddr, "Range": r.Header.Get("Range")})
+	sp := r.URL.Query().Get("sp")
+	diagnostics.Event("info", "音频流", "播放器开始拉取实时音频", map[string]string{"客户端": r.RemoteAddr, "音箱": sp, "Range": r.Header.Get("Range")})
 	var sent int64
 	defer func() {
 		l.mu.Lock()
@@ -258,6 +462,70 @@ func (l *Live) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		l.mu.Unlock()
 		diagnostics.Event("info", "音频流", "播放器结束拉取实时音频", map[string]string{"客户端": r.RemoteAddr, "已发送字节": strconv.FormatInt(sent, 10)})
 	}()
+
+	// Multi-room Sync Barrier: hold initial HTTP pullers briefly so all members
+	// (across one or multiple bitrate tiers) release simultaneously and lock onto
+	// this tier's time-matched MP3 frame anchor before streaming begins.
+	anchorCursor := int64(0)
+	hasAnchor := false
+	if barrier != nil && !IsRangeProbe(r.Header.Get("Range")) {
+		key := sp
+		if key == "" {
+			key = r.RemoteAddr
+		}
+		_, synced, err := barrier.Wait(r.Context(), key, nil)
+		if err != nil {
+			return
+		}
+		if synced {
+			l.mu.Lock()
+			anchorCursor = l.lockReleaseAnchorLocked(startWindow)
+			l.mu.Unlock()
+			hasAnchor = true
+		}
+	}
+
+	// Optional per-speaker release offset (ms): holds faster 5G/low-buffer speakers
+	// after the shared anchor is locked so they emit the exact same frame later.
+	if delayFn != nil && sp != "" && !IsRangeProbe(r.Header.Get("Range")) {
+		if delayMS := delayFn(sp); delayMS > 0 {
+			if delayMS > 3000 {
+				delayMS = 3000
+			}
+			// If this speaker joined after barrier release, freeze its anchor BEFORE
+			// sleeping so the delay shifts playback cleanly relative to now.
+			if !hasAnchor {
+				l.mu.Lock()
+				oldest := l.end - int64(len(l.data))
+				if oldest < 0 {
+					oldest = 0
+				}
+				raw := oldest
+				if l.end > startWindow {
+					raw = l.end - startWindow
+					if raw < oldest {
+						raw = oldest
+					}
+				}
+				anchorCursor = FindMP3FrameSync(l.data, oldest, raw, l.end)
+				hasAnchor = true
+				l.mu.Unlock()
+			}
+			timer := time.NewTimer(time.Duration(delayMS) * time.Millisecond)
+			select {
+			case <-timer.C:
+			case <-r.Context().Done():
+				timer.Stop()
+				return
+			}
+		}
+	}
+
+	cursor := int64(0)
+	started := false
+	firstFlushed := false
+	var firstWriteAt time.Time
+	var initialLagBytes int64
 	// A live stream has no fixed length or seekable representation. Ignore
 	// Range (including bounded probe requests) and send the full stream as 200.
 	// Rejecting probes with 416 can make a renderer abandon playback entirely.
@@ -271,11 +539,14 @@ func (l *Live) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		if !started {
 			started = true
-			if l.end > liveStartWindow {
-				cursor = l.end - liveStartWindow
-				if cursor < oldest {
-					cursor = oldest
+			if hasAnchor && anchorCursor >= oldest && anchorCursor <= l.end {
+				cursor = anchorCursor
+			} else if l.end > startWindow {
+				raw := l.end - startWindow
+				if raw < oldest {
+					raw = oldest
 				}
+				cursor = FindMP3FrameSync(l.data, oldest, raw, l.end)
 			} else {
 				cursor = oldest
 			}

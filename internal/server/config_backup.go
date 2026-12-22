@@ -35,10 +35,18 @@ func (a *API) exportConfig(w http.ResponseWriter, r *http.Request) {
 	for did, sp := range s.Speakers {
 		delay := sp.DelayMS
 		autoDelay := sp.AutoDelay
+		bitrate := sp.Bitrate
 		patch := speakerPatch{Enabled: &sp.Enabled, Name: &sp.DLNAName, Compatibility: &sp.Compatibility}
 		if sp.IsLocal() {
 			patch.DelayMS = &delay
 			patch.AutoDelay = &autoDelay
+		} else {
+			if delay > 0 {
+				patch.DelayMS = &delay
+			}
+			if bitrate > 0 {
+				patch.Bitrate = &bitrate
+			}
 		}
 		p.Speakers[did] = patch
 	}

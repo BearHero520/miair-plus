@@ -28,7 +28,7 @@ import (
 	"unicode/utf8"
 )
 
-const Version = "2.1.8"
+const Version = "2.2.0"
 
 type API struct {
 	Store    *config.Store
@@ -277,6 +277,16 @@ func (a *API) api(w http.ResponseWriter, r *http.Request) {
 		n := a.Manager.StopMultiRoom(r.Context())
 		diagnostics.Event("info", "全屋播放", "已一键停止全屋播放", map[string]string{"音箱数": strconv.Itoa(n)})
 		jsonOut(w, map[string]any{"ok": true, "stopped": n})
+	case "POST multiroom/calibrate":
+		n, err := a.Manager.StartMultiRoomCalibration(r.Context())
+		if err != nil {
+			fail(w, 400, err)
+			return
+		}
+		jsonOut(w, map[string]any{"ok": true, "started": n, "calibration_active": true, "message": fmt.Sprintf("已在 %d 台音箱同步播放节拍校准音，请边听边微调延迟滑块", n)})
+	case "POST multiroom/calibrate/stop":
+		n := a.Manager.StopMultiRoomCalibration(r.Context())
+		jsonOut(w, map[string]any{"ok": true, "stopped": n, "calibration_active": false})
 	case "POST sleep_timer":
 		var p struct {
 			Minutes int `json:"minutes"`
@@ -420,6 +430,39 @@ func (a *API) api(w http.ResponseWriter, r *http.Request) {
 			jsonOut(w, map[string]any{"ok": true, "speaker": name, "volume": p.Volume})
 			return
 		}
+		if r.Method == "POST" && strings.HasPrefix(path, "speakers/") && strings.HasSuffix(path, "/delay") {
+			did := strings.TrimSuffix(strings.TrimPrefix(path, "speakers/"), "/delay")
+			var p struct {
+				DelayMS   int   `json:"delay_ms"`
+				AutoDelay *bool `json:"auto_delay,omitempty"`
+			}
+			if !decode(w, r, &p) {
+				return
+			}
+			sp, err := a.Manager.SetSpeakerDelay(did, p.DelayMS, p.AutoDelay)
+			if err != nil {
+				fail(w, 400, err)
+				return
+			}
+			jsonOut(w, map[string]any{"ok": true, "did": sp.DID, "delay_ms": sp.DelayMS, "auto_delay": sp.AutoDelay})
+			return
+		}
+		if r.Method == "POST" && strings.HasPrefix(path, "speakers/") && strings.HasSuffix(path, "/bitrate") {
+			did := strings.TrimSuffix(strings.TrimPrefix(path, "speakers/"), "/bitrate")
+			var p struct {
+				Bitrate int `json:"bitrate"`
+			}
+			if !decode(w, r, &p) {
+				return
+			}
+			sp, err := a.Manager.SetSpeakerBitrate(did, p.Bitrate)
+			if err != nil {
+				fail(w, 400, err)
+				return
+			}
+			jsonOut(w, map[string]any{"ok": true, "did": sp.DID, "bitrate": sp.Bitrate})
+			return
+		}
 		if r.Method == "POST" && strings.HasPrefix(path, "speakers/") && strings.HasSuffix(path, "/control") {
 			did := strings.TrimSuffix(strings.TrimPrefix(path, "speakers/"), "/control")
 			var p struct {
@@ -457,7 +500,7 @@ func (a *API) status() map[string]any {
 	runtime.ReadMemStats(&memory)
 	s := a.Store.Snapshot()
 	proc := a.Manager.AudioProcess()
-	return map[string]any{"version": Version, "engine_version": runtime.Version(), "go_version": runtime.Version(), "arch": runtime.GOARCH, "dlna_running": running, "renderers_count": count, "hostname": host, "dlna_port": port, "has_account": s.Xiaomi.UserID != "", "logged_in": s.Xiaomi.ServiceToken != "", "uptime_seconds": time.Since(a.started).Seconds(), "memory_mb": float64(memory.Sys) / (1 << 20), "memory_source": "go_runtime", "airplay_enabled": s.AirPlay, "airplay2_enabled": s.AirPlay2, "airplay2_target": s.AirPlay2Target, "airplay2_port": s.AirPlay2Port, "miplay_enabled": s.MiPlayEnabled, "miplay_name": s.MiPlayName, "miplay_port": s.MiPlayPort, "miplay_target": s.MiPlayTarget, "miplay_device_type": s.MiPlayDeviceType, "miplay_running": mpRunning, "miplay_active": mpActive, "miplay_error": mpError, "ffmpeg_available": codec, "audio_eq_preset": proc.EQPreset, "audio_eq_bands": proc.EQBands, "audio_eq_profiles": eqProfilesOrEmpty(s.AudioEQProfiles), "audio_loudness": proc.Loudness, "audio_bitrate": proc.Bitrate, "multi_room": a.Manager.MultiRoom(), "sleep_timer": a.Manager.SleepTimer()}
+	return map[string]any{"version": Version, "engine_version": runtime.Version(), "go_version": runtime.Version(), "arch": runtime.GOARCH, "dlna_running": running, "renderers_count": count, "hostname": host, "dlna_port": port, "has_account": s.Xiaomi.UserID != "", "logged_in": s.Xiaomi.ServiceToken != "", "uptime_seconds": time.Since(a.started).Seconds(), "memory_mb": float64(memory.Sys) / (1 << 20), "memory_source": "go_runtime", "airplay_enabled": s.AirPlay, "airplay2_enabled": s.AirPlay2, "airplay2_target": s.AirPlay2Target, "airplay2_port": s.AirPlay2Port, "miplay_enabled": s.MiPlayEnabled, "miplay_name": s.MiPlayName, "miplay_port": s.MiPlayPort, "miplay_target": s.MiPlayTarget, "miplay_device_type": s.MiPlayDeviceType, "miplay_running": mpRunning, "miplay_active": mpActive, "miplay_error": mpError, "ffmpeg_available": codec, "audio_eq_preset": proc.EQPreset, "audio_eq_bands": proc.EQBands, "audio_eq_profiles": eqProfilesOrEmpty(s.AudioEQProfiles), "audio_loudness": proc.Loudness, "audio_bitrate": proc.Bitrate, "multi_room": a.Manager.MultiRoom(), "calibration_active": a.Manager.CalibrationActive(), "sleep_timer": a.Manager.SleepTimer()}
 }
 func eqProfilesOrEmpty(in []config.EQProfile) []config.EQProfile {
 	if in == nil {
@@ -481,6 +524,7 @@ type speakerPatch struct {
 	Compatibility *bool   `json:"compatibility_mode"`
 	DelayMS       *int    `json:"delay_ms,omitempty"`
 	AutoDelay     *bool   `json:"auto_delay,omitempty"`
+	Bitrate       *int    `json:"bitrate,omitempty"`
 }
 
 type settingsPatch struct {
@@ -522,15 +566,17 @@ func (a *API) saveSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for did, ch := range p.Speakers {
-		if config.IsLocalDID(did) && (ch.DelayMS != nil || ch.AutoDelay != nil) {
+		if ch.DelayMS != nil || ch.AutoDelay != nil || ch.Bitrate != nil {
 			if sp, ok := a.Store.Snapshot().Speakers[did]; ok {
 				if r := a.Manager.Lookup(dlna.UUID(did)); r != nil {
 					r.Update(sp)
 				}
-				if sp.AutoDelay {
-					a.Manager.RefreshAutoDelays()
-				} else if ch.DelayMS != nil {
-					a.Manager.UpdateLocalSpeakerDelay(did, *ch.DelayMS)
+				if sp.IsLocal() {
+					if sp.AutoDelay {
+						a.Manager.RefreshAutoDelays()
+					} else if ch.DelayMS != nil {
+						a.Manager.UpdateLocalSpeakerDelay(did, *ch.DelayMS)
+					}
 				}
 			}
 		}
@@ -738,12 +784,22 @@ func (p settingsPatch) apply(s *config.State) error {
 		}
 		if change.DelayMS != nil {
 			if *change.DelayMS < 0 || *change.DelayMS > 3000 {
-				return errors.New("声卡延迟补偿范围为 0–3000 ms")
+				return errors.New("同步延迟补偿范围为 0–3000 ms")
 			}
 			sp.DelayMS = *change.DelayMS
 		}
 		if change.AutoDelay != nil {
 			sp.AutoDelay = *change.AutoDelay
+		}
+		if change.Bitrate != nil {
+			if !media.ValidBitrate(*change.Bitrate) {
+				return errors.New("不支持的音箱专属码率")
+			}
+			if sp.IsLocal() {
+				sp.Bitrate = 0
+			} else {
+				sp.Bitrate = *change.Bitrate
+			}
 		}
 		s.Speakers[did] = sp
 	}
@@ -762,6 +818,9 @@ func (a *API) devices(w http.ResponseWriter, r *http.Request) {
 				sp.DLNAName = old.DLNAName
 				sp.Enabled = old.Enabled
 				sp.Compatibility = old.Compatibility
+				sp.DelayMS = old.DelayMS
+				sp.AutoDelay = old.AutoDelay
+				sp.Bitrate = old.Bitrate
 			}
 			s.Speakers[sp.DID] = sp
 		}
@@ -830,8 +889,9 @@ func (a *API) websocket(w http.ResponseWriter, r *http.Request, token string) {
 			"audio_eq_profiles": eqProfilesOrEmpty(a.Store.Snapshot().AudioEQProfiles),
 			"audio_loudness":    proc.Loudness,
 			"audio_bitrate":     proc.Bitrate,
-			"multi_room":        a.Manager.MultiRoom(),
-			"sleep_timer":       a.Manager.SleepTimer(),
+			"multi_room":         a.Manager.MultiRoom(),
+			"calibration_active": a.Manager.CalibrationActive(),
+			"sleep_timer":        a.Manager.SleepTimer(),
 		})
 	}
 	if err = sendStatus(); err != nil {

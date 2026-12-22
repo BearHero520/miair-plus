@@ -274,20 +274,47 @@
           </div>
         </div>
 
-        <!-- Xiaomi Cloud Speaker: Compatibility Mode -->
-        <div v-else class="compatibility-row">
-          <div>
-            <strong>兼容模式</strong>
-            <p>播放异常时开启，优先使用通用接口。</p>
+        <!-- Xiaomi Cloud Speaker: Per-Speaker Dedicated Bitrate & Compatibility Mode -->
+        <template v-else>
+          <div class="local-delay-box speaker-bitrate-box">
+            <div class="local-delay-head">
+              <div>
+                <div class="local-delay-title-row">
+                  <strong>专属转码码率</strong>
+                  <span v-if="(row.bitrate || 0) > 0" class="auto-delay-tag">{{ row.bitrate }}k</span>
+                </div>
+                <p>强设备可单独设 320k 高音质，2.4G 弱设备设 128k 防卡顿；全屋混播时自动按需分档编码。</p>
+              </div>
+            </div>
+            <div class="local-delay-presets">
+              <button
+                v-for="opt in speakerBitrateOptions"
+                :key="opt.value"
+                type="button"
+                class="eq-mini-btn"
+                :class="{ active: (row.bitrate || 0) === opt.value }"
+                :disabled="savingBitrate[row.did]"
+                @click="applySpeakerBitrate(row, opt.value)"
+              >
+                {{ opt.label }}
+              </button>
+            </div>
           </div>
-          <n-switch
-            :value="row.compatibility_mode"
-            :loading="switching[row.did]"
-            :disabled="saving[row.did] || row.name_sync === 'pending'"
-            :aria-label="row.dlna_name + '兼容模式'"
-            @update:value="(v) => toggle(row, v)"
-          />
-        </div>
+
+          <div class="compatibility-row">
+            <div>
+              <strong>兼容模式</strong>
+              <p>播放异常时开启，优先使用通用接口。</p>
+            </div>
+            <n-switch
+              :value="row.compatibility_mode"
+              :loading="switching[row.did]"
+              :disabled="saving[row.did] || row.name_sync === 'pending'"
+              :aria-label="row.dlna_name + '兼容模式'"
+              @update:value="(v) => toggle(row, v)"
+            />
+          </div>
+        </template>
 
         <div class="tile-bottom">
           <span>{{ row.type === 'local' ? 'AirPlay / DLNA / 小米妙播' : 'DLNA / AirPlay' }}</span>
@@ -313,6 +340,7 @@ import {
   testLocalAudioDevice,
   calibrateLocalAudioDelay,
   setSpeakerDelay,
+  setSpeakerBitrate,
   type SpeakerStatus,
   type LocalAudioDevice,
   type LocalAudioDiagnostics,
@@ -338,6 +366,14 @@ const removingLocal = ref<Record<string, boolean>>({})
 const editing = ref<Record<string, string>>({})
 const saving = ref<Record<string, boolean>>({})
 const switching = ref<Record<string, boolean>>({})
+const savingBitrate = ref<Record<string, boolean>>({})
+const speakerBitrateOptions = [
+  { label: '跟随全局', value: 0 },
+  { label: '128k', value: 128 },
+  { label: '192k', value: 192 },
+  { label: '256k', value: 256 },
+  { label: '320k', value: 320 },
+] as const
 const feedback = ref<Record<string, string>>({})
 const delayDraft = ref<Record<string, number>>({})
 const autoDelayDraft = ref<Record<string, boolean>>({})
@@ -626,6 +662,20 @@ async function commitDelay(row: SpeakerStatus, ms: number, autoDelay: boolean, n
     }
   } catch (e: any) {
     message.error(e.response?.data?.detail || '延迟补偿保存失败')
+  }
+}
+
+async function applySpeakerBitrate(row: SpeakerStatus, br: number) {
+  if (savingBitrate.value[row.did] || (row.bitrate || 0) === br) return
+  savingBitrate.value[row.did] = true
+  try {
+    await setSpeakerBitrate(row.did, br)
+    row.bitrate = br
+    message.success(br === 0 ? '已切换为跟随全局码率（新会话生效）' : `专属码率已设为 ${br}k（新会话生效）`)
+  } catch (e: any) {
+    message.error(e.response?.data?.detail || '专属码率保存失败')
+  } finally {
+    savingBitrate.value[row.did] = false
   }
 }
 

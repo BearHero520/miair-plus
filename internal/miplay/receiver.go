@@ -254,22 +254,27 @@ func openMiPlayAudioBridge(ctx context.Context, o Options, client string) (func(
 		}
 	}
 
-	live := media.NewLive(512*1024, "audio/mpeg")
+	live := media.NewLive(2<<20, "audio/mpeg")
 	url, unpublish := o.Publish(live)
 	ready := make(chan struct{})
 	var readyOnce sync.Once
-	w := &readyWriter{w: live, onFirst: func() { readyOnce.Do(func() { close(ready) }) }}
+	minReady := 1
+	if multiRoomPeers {
+		minReady = 8192
+	}
+	w := &readyWriter{w: live, minBytes: minReady, onFirst: func() { readyOnce.Do(func() { close(ready) }) }}
 
 	var proc media.AudioProcess
 	if o.Process != nil {
 		proc = o.Process()
 	}
 	dec, err := airplay.NewDecoderWithOptions(ctx, o.FFmpeg, airplay.SDP{Codec: "L16", Rate: 44100, Channels: 2}, w, airplay.DecoderOptions{
-		Process:     proc,
-		ProcessFunc: o.Process,
-		Analyzer:    o.Analyzer,
-		SpeakerDID:  o.SpeakerDID,
-		Source:      "miplay",
+		Process:      proc,
+		ProcessFunc:  o.Process,
+		Analyzer:     o.Analyzer,
+		SpeakerDID:   o.SpeakerDID,
+		Source:       "miplay",
+		ExtraOutputs: live.ExtraTiers(),
 	})
 	if err != nil {
 		if directClose != nil {
@@ -330,14 +335,23 @@ func openMiPlayAudioBridge(ctx context.Context, o Options, client string) (func(
 }
 
 type readyWriter struct {
-	w       *media.Live
-	onFirst func()
+	w        *media.Live
+	onFirst  func()
+	minBytes int
+	written  int
 }
 
 func (rw *readyWriter) Write(p []byte) (int, error) {
 	n, err := rw.w.Write(p)
 	if n > 0 && rw.onFirst != nil {
-		rw.onFirst()
+		rw.written += n
+		threshold := rw.minBytes
+		if threshold < 1 {
+			threshold = 1
+		}
+		if rw.written >= threshold {
+			rw.onFirst()
+		}
 	}
 	return n, err
 }
