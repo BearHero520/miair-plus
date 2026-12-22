@@ -1,7 +1,7 @@
 appname=com.bearhero.miair-plus
-version=2.1.7
+version=2.1.8
 display_name=MiAir Plus
-desc=MiAir Plus 是一款专为飞牛 fnOS 打造的轻量原生小爱音箱音频中枢，融合 DLNA 投送、AirPlay / AirPlay 2 隔空播放、全屋多音箱同步播放、自定义音乐闹钟与 AI 语音接管，打破生态壁垒：手机网易云音乐、QQ 音乐一键直连，苹果设备隔空直投，让家里的小爱音箱瞬间解锁全能无线音响新玩法！<br>📱 钛银液态磨砂控制台开箱即用，米家扫码一键登录，支持飞牛统一网关与手机 App 远程访问<br>🔊 网易云 / QQ 音乐 DLNA 直连 + iPhone / iPad / Mac 隔空播放，支持全屋多音箱联动与分房间独立音量<br>🎵 实时 PCM 频谱 / 极光声环可视化，内置纯 Go 实时 DSP（5 档预设 + 自定义 5 段 EQ 方案、动态响度、320k 音质）与睡眠定时<br>⏰ 自定义音乐闹钟：支持法定工作日 / 节假日规则、本地上传与 NAS 选曲授权、整首与循环播放<br>🤖 实验性 DeepSeek AI 问答与小爱语音接管：流式分句播报、连续对话与第三方真人 TTS 音色<br>⚡ Go 原生单二进制低占用，内置完整音频组件，支持 x86_64 与 ARM64<br>⚠️ 使用须知：本项目为 GPL-3.0 开源社区作品，与小米、苹果公司无关，完全免费使用。<br>📚 项目主页与文档：<a href="https://github.com/BearHero520/miair-plus" target="_blank">GitHub · MiAir Plus</a><br>💬 交流 QQ 群：1138090173
+desc=MiAir Plus 是一款专为飞牛 fnOS 打造的轻量原生无线音频中枢，同时支持小爱音箱与 NAS 本机 / USB 声卡直出，融合 DLNA 投送、AirPlay / AirPlay 2 隔空播放、小米妙播接收、全屋多音箱同步播放、自定义音乐闹钟与 AI 语音接管！<br>🔌 新增本机 / USB 声卡直出：自动发现多块 USB DAC / 声卡，免登录小米账号即可启用，支持 AirPlay 1/2 与小米妙播无损 PCM 直出、一键测试发声与全屋同步延迟自适应校准<br>📡 新增纯 Go 小米妙播（MiPlay）接收（实验性）：小米手机控制中心直接投送至 USB 声卡或小爱音箱 / 全屋播放组<br>📱 钛银液态磨砂控制台开箱即用，米家扫码一键登录，支持飞牛统一网关与手机 App 远程访问<br>🔊 网易云 / QQ 音乐 DLNA 直连 + iPhone / iPad / Mac 隔空播放，支持全屋多音箱联动与分房间独立音量<br>🎵 实时 PCM 频谱 / 极光声环可视化，内置纯 Go 实时 DSP（5 档预设 + 自定义 5 段 EQ 方案、动态响度、320k 音质）与睡眠定时<br>⏰ 自定义音乐闹钟：支持法定工作日 / 节假日规则、本地上传与 NAS 选曲授权、整首与循环播放<br>🤖 实验性 DeepSeek AI 问答与小爱语音接管：流式分句播报、连续对话与第三方真人 TTS 音色<br>⚡ Go 原生单二进制低占用，内置含 ALSA 支持的完整音频组件，支持 x86_64 与 ARM64<br>⚠️ 使用须知：本项目为 GPL-3.0 开源社区作品，与小米、苹果公司无关，完全免费使用。<br>📚 项目主页与文档：<a href="https://github.com/BearHero520/miair-plus" target="_blank">GitHub · MiAir Plus</a><br>💬 交流 QQ 群：1138090173
 platform=all
 source=thirdparty
 maintainer=BearHero520
@@ -14,4 +14,4 @@ checkport=true
 ctl_stop=true
 disable_authorization_path=false
 micro_app=true
-changelog=2.1.7：新增纯 Go 实时音频 DSP 与自定义 5 段均衡器（彻底修复部分设备 AirPlay 报 No such filter dynaudnorm 的问题，支持保存多个自定义 EQ 方案与拖动滑块实时生效）；新增全屋播放（多音箱 DLNA/AirPlay 同步开播、中途热拉齐、一键全停与单台独立音量滑块）；新增首页 Hero 快捷播放控制（暂停/继续/停止）与睡眠定时（15/30/60 分钟到点自动停止）；修复 DeepSeek AI 网页流式对话无响应与小爱语音接管轮询问题，新增 AI 连通性测试与语音听写诊断；优化安装包运行时共享库去重瘦身。
+changelog=2.1.8：新增本机 / USB 声卡直出支持（自动识别多块 USB DAC / 声卡，免登录小米账号独立启用，支持 AirPlay 1/2 无损 PCM 直出、多声卡独立并发播放、一键测试发声与全屋同步延迟自适应检测校准，FPK 官方声明 audio 组权限并内置 ALSA 版 FFmpeg 与配置文件）；新增纯 Go 小米妙播（MiPlay）接收端（实验性），支持小米手机系统控制中心妙播直接投送至 USB 声卡或小爱音箱 / 全屋播放组。
