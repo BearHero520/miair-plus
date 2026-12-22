@@ -62,7 +62,7 @@
             刷新
           </n-button>
           <router-link v-if="rooms.length" to="/devices" class="stage-cta">管理音箱 →</router-link>
-          <router-link v-else to="/account" class="stage-cta">{{ system?.has_account ? '选择音箱 →' : '连接账号 →' }}</router-link>
+          <router-link v-else to="/devices" class="stage-cta">启用音箱 / USB 声卡 →</router-link>
         </div>
       </div>
 
@@ -389,7 +389,7 @@
           </div>
         </div>
         <p class="mr-foot">
-          开启后，向所选任意音箱投送 DLNA / AirPlay / AirPlay 2，其余选中音箱将并发同步开播、暂停与切歌；若正在播放中开启，会自动拉齐当前音频流（跨型号音箱可能存在轻微缓冲时差）。
+          开启后，向所选任意音箱投送 DLNA / AirPlay / AirPlay 2 / 小米妙播，其余选中音箱将并发同步开播、暂停与切歌；USB 声卡与小爱音箱混播时，可在「音箱」页微调全屋同步延迟补偿（ms）。
         </p>
       </template>
     </section>
@@ -410,11 +410,13 @@
         >
           <div class="speaker-visual">
             <img
+              v-if="getDeviceImageUrl(speaker.hardware || '')"
               :src="getDeviceImageUrl(speaker.hardware || '')"
               :alt="speaker.dlna_name"
               class="speaker-photo"
               loading="lazy"
             />
+            <n-icon v-else :size="26" class="speaker-local-icon"><HardwareChipOutline /></n-icon>
           </div>
           <div class="speaker-info">
             <div class="speaker-head">
@@ -427,7 +429,7 @@
             </div>
             <p class="stage-track">{{ trackLine(speaker) }}</p>
             <div class="speaker-foot">
-              <span>{{ isPlaying(speaker) ? protocolLabel(speaker) : 'DLNA / AirPlay' }}</span>
+              <span>{{ isPlaying(speaker) ? protocolLabel(speaker) : speaker.type === 'local' ? 'USB 直出 · 多协议' : 'DLNA / AirPlay' }}</span>
               <span>{{ !connected ? '连接中断' : isPlaying(speaker) ? '播放中' : '已就绪' }}</span>
             </div>
           </div>
@@ -440,7 +442,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { NAlert, NButton, NIcon, NSwitch, useMessage } from 'naive-ui'
-import { RefreshOutline, RadioOutline } from '@vicons/ionicons5'
+import { RefreshOutline, RadioOutline, HardwareChipOutline } from '@vicons/ionicons5'
 import AudioVisualizer from '@/components/AudioVisualizer.vue'
 import GlassSegmented, { type SegmentedOption } from '@/components/GlassSegmented.vue'
 import { useWebSocket, type StatusMessage } from '@/composables/useWebSocket'
@@ -783,6 +785,7 @@ const sampleRateLabel = computed(() => {
 
 const protocolLabel = (s: RoomSpeaker) => {
   if (s.now_playing?.client) return s.now_playing.client
+  if (s.now_playing?.source === 'miplay') return '小米妙播'
   if (s.airplay_active || s.now_playing?.source === 'airplay') return 'AirPlay'
   if (s.now_playing?.source === 'dlna') return 'DLNA'
   return 'DLNA / AirPlay'
@@ -813,8 +816,8 @@ const heroSub = computed(() => {
     return artist ? `${artist} · ${activeSpeaker.value.dlna_name}` : activeSpeaker.value.dlna_name
   }
   return rooms.value.length
-    ? '在音乐 App 中选择 DLNA 或 AirPlay 即可投送，AirPlay 会自动驱动上方实时频谱。'
-    : '连接小米账号后，选择要接收投送的音箱。'
+    ? '在手机中选择 DLNA、AirPlay 或小米妙播即可投送，AirPlay 与本机声卡会自动驱动上方实时频谱。'
+    : '插入 USB 声卡或连接小米账号，启用第一台投送音箱。'
 })
 
 async function persistDsp(

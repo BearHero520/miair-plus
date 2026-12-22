@@ -9,6 +9,9 @@ services:
       TZ: Asia/Shanghai
     volumes:
       - ./data:/data
+    # 如需将 NAS 上的 USB 声卡 / 本机声卡作为投送音箱使用，请取消下方两行注释：
+    # devices:
+    #   - /dev/snd:/dev/snd
     logging:
       driver: json-file
       options:

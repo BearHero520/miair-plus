@@ -25,7 +25,7 @@ RUN MIAIR_SKIP_SOURCES=1 bash /workspace/scripts/build-airplay2.sh \
     && test -x /out/bin/ffmpeg && test -x /out/bin/shairport-sync && test -x /out/bin/nqptp
 
 FROM debian:bookworm-slim
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates tzdata dbus avahi-daemon avahi-utils curl tini \
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates tzdata dbus avahi-daemon avahi-utils alsa-utils curl tini \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=backend /out/miair-plus /usr/local/bin/miair-plus
 COPY --from=audio /out/ /opt/miair-audio/
@@ -34,7 +34,7 @@ COPY --chmod=755 packaging/docker/entrypoint.sh /usr/local/bin/docker-entrypoint
 COPY packaging/docker/avahi-daemon.conf /etc/avahi/avahi-daemon.conf
 ENV TZ=Asia/Shanghai MIAIR_AUDIO_DIR=/opt/miair-audio PATH=/opt/miair-audio/bin:$PATH
 WORKDIR /data
-EXPOSE 18310/tcp 8311/tcp
+EXPOSE 18310/tcp 8311/tcp 8899/tcp
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
     CMD curl -fsS http://127.0.0.1:18310/api/v1/login/status || exit 1
 ENTRYPOINT ["/usr/bin/tini", "-g", "--", "/usr/local/bin/docker-entrypoint.sh"]

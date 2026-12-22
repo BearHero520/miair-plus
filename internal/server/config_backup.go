@@ -27,11 +27,20 @@ func (a *API) exportConfig(w http.ResponseWriter, r *http.Request) {
 	s := a.Store.Snapshot()
 	p := &settingsPatch{Hostname: &s.Hostname, Port: &s.DLNAPort, AutoPlay: &s.AutoPlay,
 		Recover: &s.AutoRecover, Volume: &s.DefaultVolume, AirPlay: &s.AirPlay,
-		AirPlay2: &s.AirPlay2, AirPlay2Port: &s.AirPlay2Port, AirPlay2Target: &s.AirPlay2Target, FFmpeg: &s.FFmpeg,
+		AirPlay2: &s.AirPlay2, AirPlay2Port: &s.AirPlay2Port, AirPlay2Target: &s.AirPlay2Target,
+		MiPlayEnabled: &s.MiPlayEnabled, MiPlayName: &s.MiPlayName, MiPlayPort: &s.MiPlayPort, MiPlayTarget: &s.MiPlayTarget, MiPlayDeviceType: &s.MiPlayDeviceType,
+		FFmpeg: &s.FFmpeg,
 		AudioID: &s.AudioID, AudioEQPreset: &s.AudioEQPreset, AudioEQBands: &s.AudioEQBands, AudioEQProfiles: &s.AudioEQProfiles, AudioLoudness: &s.AudioLoudness, AudioBitrate: &s.AudioBitrate, MultiRoom: &s.MultiRoom,
 		AutoCheckUpdate: &s.AutoCheckUpdate, Speakers: map[string]speakerPatch{}}
 	for did, sp := range s.Speakers {
-		p.Speakers[did] = speakerPatch{Enabled: &sp.Enabled, Name: &sp.DLNAName, Compatibility: &sp.Compatibility}
+		delay := sp.DelayMS
+		autoDelay := sp.AutoDelay
+		patch := speakerPatch{Enabled: &sp.Enabled, Name: &sp.DLNAName, Compatibility: &sp.Compatibility}
+		if sp.IsLocal() {
+			patch.DelayMS = &delay
+			patch.AutoDelay = &autoDelay
+		}
+		p.Speakers[did] = patch
 	}
 	alarms := append([]config.Alarm{}, s.Alarms...)
 	for i := range alarms {
@@ -101,6 +110,11 @@ func (a *API) importConfig(w http.ResponseWriter, r *http.Request) {
 		}
 		if _, ok := s.Speakers[*p.AirPlay2Target]; *p.AirPlay2Target != "" && !ok {
 			*p.AirPlay2Target = ""
+		}
+		if p.MiPlayTarget != nil && *p.MiPlayTarget != "" {
+			if _, ok := s.Speakers[*p.MiPlayTarget]; !ok {
+				*p.MiPlayTarget = ""
+			}
 		}
 		if err := p.apply(s); err != nil {
 			return err

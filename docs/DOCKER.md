@@ -15,11 +15,24 @@ docker compose up -d
 打开 `http://NAS局域网IP:18310`，创建管理员账号，扫码登录小米账号，刷新并启用音箱。在设置中选择 NAS 实际局域网 IPv4。
 
 - 必须使用 Linux Docker 的 host 网络，手机、音箱和 NAS 应在可组播通信的同一局域网。普通 bridge 端口映射不能替代组播发现。
-- 默认管理端口 18310、DLNA / 音频代理 8311；AirPlay 2 默认 TCP 7000（可在设置中修改），时钟使用 UDP 319/320。需要允许 mDNS UDP 5353、SSDP UDP 1900 和接收器动态端口。不要只开放管理页面端口。
+- 默认管理端口 18310、DLNA / 音频代理 8311；AirPlay 2 默认 TCP 7000（可在设置中修改），时钟使用 UDP 319/320；小米妙播（MiPlay）默认控制端口 TCP 8899、握手端口 UDP 55982。需要允许 mDNS UDP 5353、SSDP UDP 1900 和接收器动态端口。不要只开放管理页面端口。
 - 先停止同一台 NAS 上的 MiAir Plus FPK 或旧容器，避免端口、设备广播和重复闹钟冲突。其他 AirPlay 接收服务也可能占用时钟端口。
-- 镜像包含 FFmpeg、Shairport Sync（`5.8.3-dev`，启用 `--with-mrp-relay` 支持 Apple Home 封面与控制及原生自定义端口）、NQPTP（`1.2.9`），以及容器自己的 D-Bus / Avahi。不需要挂载宿主机 D-Bus，不需要 `privileged` 或 host PID / IPC。
+- 镜像包含 FFmpeg（含 ALSA 声卡输出支持）、`alsa-utils`、Shairport Sync（`5.8.3-dev`，启用 `--with-mrp-relay` 支持 Apple Home 封面与控制及原生自定义端口）、NQPTP（`1.2.9`），以及容器自己的 D-Bus / Avahi。不需要挂载宿主机 D-Bus，不需要 `privileged` 或 host PID / IPC。
 - 容器以 root 运行，使用 Docker 默认能力绑定 NQPTP 的低位 UDP 端口；不支持直接加 `user:` 或删除全部 capabilities。数据目录权限默认仅所属用户可访问。
 - Windows / macOS Docker Desktop 不作为局域网投送验收环境。
+
+## USB / 本机声卡直出
+
+如需将接入 NAS 的 USB DAC / USB 声卡 / 3.5mm 板载声卡作为 AirPlay、DLNA、小米妙播或音乐闹钟的输出音箱，请取消 `compose.yaml` 中 `devices` 的注释以映射宿主机声卡设备：
+
+```yaml
+    devices:
+      - /dev/snd:/dev/snd
+```
+
+- 无声卡的纯云端部署保持注释即可，避免缺少 `/dev/snd` 导致容器无法启动。
+- 若使用飞牛 fnOS Docker 图形界面编辑容器，保存时可能会清除 `devices` 映射；建议通过 Compose 文件统一管理。
+- 声卡热插拔后如 `/dev/snd` 新增了设备节点，重启容器即可在管理页面的「音箱 → 本机 / USB 声卡」中识别并一键测试发声。
 
 ## 数据、音乐与更新
 

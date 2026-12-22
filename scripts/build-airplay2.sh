@@ -6,15 +6,15 @@ SHAIRPORT_SYNC_COMMIT="ae361563cc0b67bd123899e6a12f13eaa5ce00b0"
 NQPTP_TAG="1.2.9"
 SKIP_SOURCES="${MIAIR_SKIP_SOURCES:-0}"
 apt-get update
-apt-get install -y --no-install-recommends build-essential git ca-certificates autoconf automake libtool pkg-config nasm curl xz-utils libpopt-dev libconfig-dev libavahi-client-dev libssl-dev libsoxr-dev libplist-dev libsodium-dev uuid-dev libgcrypt20-dev xxd libplist-utils libmp3lame-dev libcap2-bin
-mkdir -p /build /out/bin /out/lib /out/licenses
+apt-get install -y --no-install-recommends build-essential git ca-certificates autoconf automake libtool pkg-config nasm curl xz-utils libpopt-dev libconfig-dev libavahi-client-dev libssl-dev libsoxr-dev libplist-dev libsodium-dev uuid-dev libgcrypt20-dev xxd libplist-utils libmp3lame-dev libasound2-dev libasound2-data libcap2-bin
+mkdir -p /build /out/bin /out/lib /out/share/alsa /out/licenses
 if [[ "$SKIP_SOURCES" != "1" ]]; then
   mkdir -p /out/sources
 fi
 cd /build
 git clone --depth 1 --branch n8.1 https://github.com/FFmpeg/FFmpeg.git ffmpeg
 cd ffmpeg
-./configure --prefix=/opt/miair-audio --disable-everything --disable-autodetect --disable-doc --disable-debug --disable-ffplay --enable-small --enable-shared --disable-static --enable-gpl --enable-version3 --enable-openssl --enable-libmp3lame --enable-ffmpeg --enable-ffprobe --enable-avcodec --enable-avformat --enable-avutil --enable-swresample --enable-avfilter --enable-protocol=file,pipe,http,https,tcp,tls,crypto,udp --enable-demuxer=pcm_s16be,pcm_s16le,mov,mp3,aac,flac,wav,ogg --enable-muxer=mp3,mp4,ipod,adts,wav,pcm_s16le --enable-parser=aac,mpegaudio,flac,opus,vorbis --enable-decoder=alac,aac,mp3,flac,pcm_s16le,pcm_s16be,pcm_s24le,pcm_s32le,vorbis,opus --enable-encoder=libmp3lame,pcm_s16le,alac --enable-filter=aresample,aformat,anull,volume,asetpts,atrim,sine --enable-indev=lavfi --enable-bsf=aac_adtstoasc
+./configure --prefix=/opt/miair-audio --disable-everything --disable-autodetect --disable-doc --disable-debug --disable-ffplay --enable-small --enable-shared --disable-static --enable-gpl --enable-version3 --enable-openssl --enable-libmp3lame --enable-alsa --enable-ffmpeg --enable-ffprobe --enable-avcodec --enable-avformat --enable-avutil --enable-swresample --enable-avfilter --enable-protocol=file,pipe,http,https,tcp,tls,crypto,udp --enable-demuxer=pcm_s16be,pcm_s16le,mov,mp3,aac,flac,wav,ogg --enable-muxer=mp3,mp4,ipod,adts,wav,pcm_s16le --enable-parser=aac,mpegaudio,flac,opus,vorbis --enable-decoder=alac,aac,mp3,flac,pcm_s16le,pcm_s16be,pcm_s24le,pcm_s32le,vorbis,opus --enable-encoder=libmp3lame,pcm_s16le,alac --enable-filter=aresample,aformat,anull,volume,asetpts,atrim,sine --enable-indev=lavfi --enable-outdev=alsa --enable-bsf=aac_adtstoasc
 make -j"$(nproc)"
 make install
 git rev-parse HEAD > /out/licenses/ffmpeg.commit
@@ -56,6 +56,8 @@ cp COPYING /out/licenses/NQPTP-COPYING
 cp /opt/miair-audio/bin/ffmpeg /out/bin/ffmpeg.real
 cp /opt/miair-audio/bin/ffprobe /out/bin/ffprobe.real
 cp -L /opt/miair-audio/lib/*.so.* /out/lib/
+cp -RL /usr/share/alsa/. /out/share/alsa/
+dpkg-query -W -f='${source:Package}=${source:Version}\n' libasound2-data >> /out/licenses/debian-source-versions.txt
 # ldd includes the transitive dependencies. Keep fnOS's libc/loader; all bundled
 # binaries are built against Debian 12 glibc for fnOS compatibility.
 ldd /out/bin/*.real /out/bin/nqptp | awk '/=> \// {print $3}' | sort -u > /build/libraries
@@ -84,12 +86,21 @@ for program in ffmpeg ffprobe shairport-sync; do
 set -eu
 base=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 export LD_LIBRARY_PATH="$base/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+if [ -z "${ALSA_CONFIG_PATH:-}" ] && [ -f "$base/share/alsa/alsa.conf" ]; then
+  export ALSA_CONFIG_PATH="$base/share/alsa/alsa.conf"
+fi
+if [ -z "${ALSA_CONFIG_DIR:-}" ] && [ -d "$base/share/alsa" ]; then
+  export ALSA_CONFIG_DIR="$base/share/alsa"
+fi
 exec "$base/bin/$(basename "$0").real" "$@"
 EOF
 done
 chmod 755 /out/bin/*
 strip --strip-unneeded /out/bin/*.real /out/bin/nqptp /out/lib/*.so.*
 /out/bin/ffmpeg -version
+/out/bin/ffmpeg -hide_banner -devices | grep -qE '[[:space:]]D?E[[:space:]]+alsa([[:space:]]|$)'
+/out/bin/ffmpeg -hide_banner -h muxer=alsa >/dev/null
+test -f /out/share/alsa/alsa.conf
 sps_version=$(/out/bin/shairport-sync -V)
 echo "$sps_version"
 echo "$sps_version" | grep -q -- '-AirPlay2-smi11-'
@@ -99,4 +110,4 @@ echo "$nqptp_version"
 echo "$nqptp_version" | grep -q -- 'smi11'
 cp /workspace/scripts/build-airplay2.sh /out/licenses/build-airplay2.sh
 cd /out
-find bin lib licenses -type f -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS
+find bin lib share licenses -type f -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS

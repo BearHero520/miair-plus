@@ -3848,3 +3848,348 @@ a.status-cell:hover {
     scroll-behavior: auto !important;
   }
 }
+
+/* ================================
+   Local / USB ALSA Sound Card & MiPlay Controls
+   ================================ */
+.devices-page {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.local-audio-panel {
+  padding: 20px 22px;
+  border-radius: 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.local-audio-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.local-audio-title {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.local-audio-icon {
+  width: 40px;
+  height: 40px;
+  border-radius: 13px;
+  background: var(--acoustic-soft);
+  color: var(--acoustic);
+  display: inline-grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+
+.local-audio-title h2 {
+  font-size: 16px;
+  margin: 0;
+}
+
+.local-audio-sub {
+  font-size: 12px;
+  color: var(--muted);
+  margin: 2px 0 0;
+}
+
+.local-audio-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.local-audio-alert {
+  border-radius: 14px;
+}
+
+.local-quiet-hint {
+  margin: 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.local-device-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.local-device-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 13px 15px;
+  border-radius: 16px;
+  background: var(--surface-subtle);
+  border: 1px solid var(--line);
+  transition: border-color 0.2s ease, background-color 0.2s ease;
+}
+
+.local-device-row.enabled {
+  border-color: rgba(217, 119, 6, 0.38);
+  background: var(--surface-strong);
+}
+
+.local-device-meta {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.local-device-name-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.local-device-name-line strong {
+  font-size: 14px;
+  font-weight: 650;
+}
+
+.local-device-tech {
+  font-size: 11.5px;
+  color: var(--muted);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.local-device-tech code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: var(--soft);
+  color: var(--ink);
+}
+
+.local-device-controls {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+.bus-badge,
+.enabled-badge {
+  font-size: 10.5px;
+  font-weight: 650;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--soft);
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.bus-badge.usb {
+  background: var(--acoustic-soft);
+  color: var(--acoustic);
+}
+
+.enabled-badge {
+  background: var(--live-soft);
+  color: var(--live);
+}
+
+.local-offline-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 4px;
+  border-top: 1px dashed var(--line);
+}
+
+.local-offline-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.local-offline-row strong {
+  color: var(--ink);
+  margin-right: 8px;
+}
+
+.tile-badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.tile-icon.local {
+  background: var(--acoustic-soft);
+  color: var(--acoustic);
+}
+
+.speaker-local-icon {
+  color: var(--acoustic);
+}
+
+.local-delay-box {
+  padding-top: 14px;
+  margin-top: 8px;
+  border-top: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.local-delay-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.local-delay-head strong {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.local-delay-head p {
+  font-size: 11.5px;
+  color: var(--muted);
+  margin: 2px 0 0;
+}
+
+.local-delay-title-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.auto-delay-tag {
+  font-size: 10.5px;
+  font-weight: 650;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--live-soft);
+  color: var(--live);
+}
+
+.local-delay-right {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.auto-delay-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.delay-calibrate-note {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--muted);
+}
+
+.auto-calibrate-btn {
+  border-color: rgba(217, 119, 6, 0.35);
+  color: var(--acoustic);
+}
+
+.auto-calibrate-btn:hover:not(:disabled) {
+  border-color: var(--acoustic);
+}
+
+.delay-val {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--acoustic);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.local-delay-slider-row {
+  display: flex;
+  align-items: center;
+}
+
+.delay-range {
+  width: 100%;
+  accent-color: var(--acoustic);
+  cursor: pointer;
+}
+
+.local-delay-presets {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.local-delay-presets .eq-mini-btn.active {
+  background: var(--accent);
+  color: var(--accent-ink);
+  border-color: transparent;
+}
+
+.local-tile-quick {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.settings-section-divider {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+
+.settings-section-divider strong {
+  font-size: 14.5px;
+  font-weight: 650;
+}
+
+.muted-note {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+@media (max-width: 700px) {
+  .local-device-row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .local-device-controls {
+    justify-content: flex-end;
+  }
+
+  .local-tile-quick {
+    margin-left: 0;
+  }
+}

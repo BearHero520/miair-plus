@@ -72,5 +72,16 @@ func (a *API) diagnosticReport() map[string]any {
 		}
 	}
 	entries, storage := a.journal.Snapshot()
-	return map[string]any{"version": Version, "arch": runtime.GOARCH, "generated_at": time.Now(), "checks": checks, "entries": entries, "storage_error": storage, "capacity": diagnostics.Capacity}
+	mpRunning, mpActive, mpError := a.Manager.MiPlayInfo()
+	return map[string]any{
+		"version":       Version,
+		"arch":          runtime.GOARCH,
+		"generated_at":  time.Now(),
+		"checks":        checks,
+		"local_audio":   a.Manager.LocalAudioDiagnostics(),
+		"miplay":        map[string]any{"enabled": s.MiPlayEnabled, "running": mpRunning, "active": mpActive, "error": diagnostics.Redact(mpError), "port": s.MiPlayPort, "name": s.MiPlayName, "device_type": s.MiPlayDeviceType},
+		"entries":       entries,
+		"storage_error": storage,
+		"capacity":      diagnostics.Capacity,
+	}
 }

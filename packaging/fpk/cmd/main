@@ -20,6 +20,12 @@ startup_exit() {
   fi
 }
 export MIAIR_AUDIO_DIR="$TRIM_APPDEST/runtime/$ARCH"
+if [ -z "${ALSA_CONFIG_PATH:-}" ] && [ -f "$MIAIR_AUDIO_DIR/share/alsa/alsa.conf" ]; then
+  export ALSA_CONFIG_PATH="$MIAIR_AUDIO_DIR/share/alsa/alsa.conf"
+fi
+if [ -z "${ALSA_CONFIG_DIR:-}" ] && [ -d "$MIAIR_AUDIO_DIR/share/alsa" ]; then
+  export ALSA_CONFIG_DIR="$MIAIR_AUDIO_DIR/share/alsa"
+fi
 if [ -n "${TRIM_DATA_SHARE_PATHS:-}" ]; then
   export MIAIR_RINGTONE_DIR="${TRIM_DATA_SHARE_PATHS%%:*}"
 fi

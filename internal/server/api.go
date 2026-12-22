@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"github.com/BearHero520/miair-plus/internal/config"
 	"github.com/BearHero520/miair-plus/internal/diagnostics"
+	"github.com/BearHero520/miair-plus/internal/dlna"
 	"github.com/BearHero520/miair-plus/internal/media"
 	"github.com/BearHero520/miair-plus/internal/web"
 	"github.com/BearHero520/miair-plus/internal/xiaomi"
@@ -223,6 +224,10 @@ func (a *API) api(w http.ResponseWriter, r *http.Request) {
 	}
 	if strings.HasPrefix(path, "ai/") {
 		a.aiAPI(w, r, path)
+		return
+	}
+	if strings.HasPrefix(path, "local-audio") {
+		a.localAudioAPI(w, r, path)
 		return
 	}
 	s := a.Store.Snapshot()
@@ -447,11 +452,12 @@ func validName(s string) bool {
 }
 func (a *API) status() map[string]any {
 	host, port, count, running, codec := a.Manager.Info()
+	mpRunning, mpActive, mpError := a.Manager.MiPlayInfo()
 	var memory runtime.MemStats
 	runtime.ReadMemStats(&memory)
 	s := a.Store.Snapshot()
 	proc := a.Manager.AudioProcess()
-	return map[string]any{"version": Version, "engine_version": runtime.Version(), "go_version": runtime.Version(), "arch": runtime.GOARCH, "dlna_running": running, "renderers_count": count, "hostname": host, "dlna_port": port, "has_account": s.Xiaomi.UserID != "", "logged_in": s.Xiaomi.ServiceToken != "", "uptime_seconds": time.Since(a.started).Seconds(), "memory_mb": float64(memory.Sys) / (1 << 20), "memory_source": "go_runtime", "airplay_enabled": s.AirPlay, "airplay2_enabled": s.AirPlay2, "airplay2_target": s.AirPlay2Target, "airplay2_port": s.AirPlay2Port, "ffmpeg_available": codec, "audio_eq_preset": proc.EQPreset, "audio_eq_bands": proc.EQBands, "audio_eq_profiles": eqProfilesOrEmpty(s.AudioEQProfiles), "audio_loudness": proc.Loudness, "audio_bitrate": proc.Bitrate, "multi_room": a.Manager.MultiRoom(), "sleep_timer": a.Manager.SleepTimer()}
+	return map[string]any{"version": Version, "engine_version": runtime.Version(), "go_version": runtime.Version(), "arch": runtime.GOARCH, "dlna_running": running, "renderers_count": count, "hostname": host, "dlna_port": port, "has_account": s.Xiaomi.UserID != "", "logged_in": s.Xiaomi.ServiceToken != "", "uptime_seconds": time.Since(a.started).Seconds(), "memory_mb": float64(memory.Sys) / (1 << 20), "memory_source": "go_runtime", "airplay_enabled": s.AirPlay, "airplay2_enabled": s.AirPlay2, "airplay2_target": s.AirPlay2Target, "airplay2_port": s.AirPlay2Port, "miplay_enabled": s.MiPlayEnabled, "miplay_name": s.MiPlayName, "miplay_port": s.MiPlayPort, "miplay_target": s.MiPlayTarget, "miplay_device_type": s.MiPlayDeviceType, "miplay_running": mpRunning, "miplay_active": mpActive, "miplay_error": mpError, "ffmpeg_available": codec, "audio_eq_preset": proc.EQPreset, "audio_eq_bands": proc.EQBands, "audio_eq_profiles": eqProfilesOrEmpty(s.AudioEQProfiles), "audio_loudness": proc.Loudness, "audio_bitrate": proc.Bitrate, "multi_room": a.Manager.MultiRoom(), "sleep_timer": a.Manager.SleepTimer()}
 }
 func eqProfilesOrEmpty(in []config.EQProfile) []config.EQProfile {
 	if in == nil {
@@ -461,39 +467,47 @@ func eqProfilesOrEmpty(in []config.EQProfile) []config.EQProfile {
 }
 func (a *API) settings() map[string]any {
 	ap2Running, ap2Error := a.Manager.AirPlay2Info()
+	mpRunning, mpActive, mpError := a.Manager.MiPlayInfo()
 	ffmpegResolved, ffmpegSource := a.Manager.FFmpegInfo()
 	s := a.Store.Snapshot()
 	_, _, n, running, codec := a.Manager.Info()
 	proc := a.Manager.AudioProcess()
-	return map[string]any{"version": Version, "engine_version": runtime.Version(), "hostname": s.Hostname, "dlna_port": s.DLNAPort, "auto_play_on_set_uri": s.AutoPlay, "auto_restart": s.AutoRecover, "auto_check_update": s.AutoCheckUpdate, "default_volume": s.DefaultVolume, "default_audio_id": s.AudioID, "airplay_enabled": s.AirPlay, "airplay2_enabled": s.AirPlay2, "airplay2_target": s.AirPlay2Target, "airplay2_port": s.AirPlay2Port, "ffmpeg_path": s.FFmpeg, "ffmpeg_resolved": ffmpegResolved, "ffmpeg_source": ffmpegSource, "ffmpeg_available": codec, "audio_eq_preset": proc.EQPreset, "audio_eq_bands": proc.EQBands, "audio_eq_profiles": eqProfilesOrEmpty(s.AudioEQProfiles), "audio_loudness": proc.Loudness, "audio_bitrate": proc.Bitrate, "multi_room": a.Manager.MultiRoom(), "has_account": s.Xiaomi.UserID != "", "speakers": s.Speakers, "airplay2_running": ap2Running, "airplay2_error": ap2Error, "mi_did": "", "cookie": "", "dlna_running": running, "renderers_count": n, "need_use_play_music_api": []string{}}
+	return map[string]any{"version": Version, "engine_version": runtime.Version(), "hostname": s.Hostname, "dlna_port": s.DLNAPort, "auto_play_on_set_uri": s.AutoPlay, "auto_restart": s.AutoRecover, "auto_check_update": s.AutoCheckUpdate, "default_volume": s.DefaultVolume, "default_audio_id": s.AudioID, "airplay_enabled": s.AirPlay, "airplay2_enabled": s.AirPlay2, "airplay2_target": s.AirPlay2Target, "airplay2_port": s.AirPlay2Port, "miplay_enabled": s.MiPlayEnabled, "miplay_name": s.MiPlayName, "miplay_port": s.MiPlayPort, "miplay_target": s.MiPlayTarget, "miplay_device_type": s.MiPlayDeviceType, "miplay_running": mpRunning, "miplay_active": mpActive, "miplay_error": mpError, "ffmpeg_path": s.FFmpeg, "ffmpeg_resolved": ffmpegResolved, "ffmpeg_source": ffmpegSource, "ffmpeg_available": codec, "audio_eq_preset": proc.EQPreset, "audio_eq_bands": proc.EQBands, "audio_eq_profiles": eqProfilesOrEmpty(s.AudioEQProfiles), "audio_loudness": proc.Loudness, "audio_bitrate": proc.Bitrate, "multi_room": a.Manager.MultiRoom(), "has_account": s.Xiaomi.UserID != "", "speakers": s.Speakers, "airplay2_running": ap2Running, "airplay2_error": ap2Error, "mi_did": "", "cookie": "", "dlna_running": running, "renderers_count": n, "need_use_play_music_api": []string{}}
 }
 
 type speakerPatch struct {
 	Enabled       *bool   `json:"enabled"`
 	Name          *string `json:"dlna_name"`
 	Compatibility *bool   `json:"compatibility_mode"`
+	DelayMS       *int    `json:"delay_ms,omitempty"`
+	AutoDelay     *bool   `json:"auto_delay,omitempty"`
 }
 
 type settingsPatch struct {
-	AutoCheckUpdate *bool                   `json:"auto_check_update"`
-	Hostname        *string                 `json:"hostname"`
-	Port            *int                    `json:"dlna_port"`
-	AutoPlay        *bool                   `json:"auto_play_on_set_uri"`
-	Recover         *bool                   `json:"auto_restart"`
-	Volume          *int                    `json:"default_volume"`
-	AirPlay         *bool                   `json:"airplay_enabled"`
-	AirPlay2        *bool                   `json:"airplay2_enabled"`
-	AirPlay2Port    *int                    `json:"airplay2_port"`
-	AirPlay2Target  *string                 `json:"airplay2_target"`
-	FFmpeg          *string                 `json:"ffmpeg_path"`
-	AudioID         *string                 `json:"default_audio_id"`
-	AudioEQPreset   *string                 `json:"audio_eq_preset,omitempty"`
-	AudioEQBands    *[]float64              `json:"audio_eq_bands,omitempty"`
-	AudioEQProfiles *[]config.EQProfile     `json:"audio_eq_profiles,omitempty"`
-	AudioLoudness   *bool                   `json:"audio_loudness,omitempty"`
-	AudioBitrate    *int                    `json:"audio_bitrate,omitempty"`
-	MultiRoom       *config.MultiRoomConfig `json:"multi_room,omitempty"`
-	Speakers        map[string]speakerPatch `json:"speakers"`
+	AutoCheckUpdate  *bool                   `json:"auto_check_update"`
+	Hostname         *string                 `json:"hostname"`
+	Port             *int                    `json:"dlna_port"`
+	AutoPlay         *bool                   `json:"auto_play_on_set_uri"`
+	Recover          *bool                   `json:"auto_restart"`
+	Volume           *int                    `json:"default_volume"`
+	AirPlay          *bool                   `json:"airplay_enabled"`
+	AirPlay2         *bool                   `json:"airplay2_enabled"`
+	AirPlay2Port     *int                    `json:"airplay2_port"`
+	AirPlay2Target   *string                 `json:"airplay2_target"`
+	MiPlayEnabled    *bool                   `json:"miplay_enabled,omitempty"`
+	MiPlayName       *string                 `json:"miplay_name,omitempty"`
+	MiPlayPort       *int                    `json:"miplay_port,omitempty"`
+	MiPlayTarget     *string                 `json:"miplay_target,omitempty"`
+	MiPlayDeviceType *string                 `json:"miplay_device_type,omitempty"`
+	FFmpeg           *string                 `json:"ffmpeg_path"`
+	AudioID          *string                 `json:"default_audio_id"`
+	AudioEQPreset    *string                 `json:"audio_eq_preset,omitempty"`
+	AudioEQBands     *[]float64              `json:"audio_eq_bands,omitempty"`
+	AudioEQProfiles  *[]config.EQProfile     `json:"audio_eq_profiles,omitempty"`
+	AudioLoudness    *bool                   `json:"audio_loudness,omitempty"`
+	AudioBitrate     *int                    `json:"audio_bitrate,omitempty"`
+	MultiRoom        *config.MultiRoomConfig `json:"multi_room,omitempty"`
+	Speakers         map[string]speakerPatch `json:"speakers"`
 }
 
 func (a *API) saveSettings(w http.ResponseWriter, r *http.Request) {
@@ -506,6 +520,23 @@ func (a *API) saveSettings(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		fail(w, 400, err)
 		return
+	}
+	for did, ch := range p.Speakers {
+		if config.IsLocalDID(did) && (ch.DelayMS != nil || ch.AutoDelay != nil) {
+			if sp, ok := a.Store.Snapshot().Speakers[did]; ok {
+				if r := a.Manager.Lookup(dlna.UUID(did)); r != nil {
+					r.Update(sp)
+				}
+				if sp.AutoDelay {
+					a.Manager.RefreshAutoDelays()
+				} else if ch.DelayMS != nil {
+					a.Manager.UpdateLocalSpeakerDelay(did, *ch.DelayMS)
+				}
+			}
+		}
+	}
+	if p.AudioBitrate != nil {
+		a.Manager.RefreshAutoDelays()
 	}
 	a.Manager.Schedule()
 	nextMR := a.Manager.MultiRoom()
@@ -570,6 +601,43 @@ func (p settingsPatch) apply(s *config.State) error {
 			}
 		}
 		s.AirPlay2Target = *p.AirPlay2Target
+	}
+	if p.MiPlayEnabled != nil {
+		s.MiPlayEnabled = *p.MiPlayEnabled
+	}
+	if p.MiPlayName != nil {
+		name := strings.TrimSpace(*p.MiPlayName)
+		if name == "" {
+			name = "MiAir Plus"
+		}
+		if !validName(name) {
+			return errors.New("小米妙播名称需 1–40 个字符且不能包含控制字符")
+		}
+		s.MiPlayName = name
+	}
+	if p.MiPlayPort != nil {
+		if *p.MiPlayPort < 1024 || *p.MiPlayPort > 65535 {
+			return errors.New("小米妙播端口范围为 1024–65535")
+		}
+		s.MiPlayPort = *p.MiPlayPort
+	}
+	if p.MiPlayTarget != nil {
+		if *p.MiPlayTarget != "" {
+			if _, ok := s.Speakers[*p.MiPlayTarget]; !ok {
+				return errors.New("小米妙播目标音箱不存在")
+			}
+		}
+		s.MiPlayTarget = *p.MiPlayTarget
+	}
+	if p.MiPlayDeviceType != nil {
+		switch strings.TrimSpace(*p.MiPlayDeviceType) {
+		case "", "speaker":
+			s.MiPlayDeviceType = "speaker"
+		case "display_speaker", "tv":
+			s.MiPlayDeviceType = strings.TrimSpace(*p.MiPlayDeviceType)
+		default:
+			return errors.New("不支持的小米妙播设备类型")
+		}
 	}
 	if p.FFmpeg != nil {
 		s.FFmpeg = *p.FFmpeg
@@ -654,7 +722,7 @@ func (p settingsPatch) apply(s *config.State) error {
 	for did, change := range p.Speakers {
 		sp, ok := s.Speakers[did]
 		if !ok {
-			return errors.New("请先从小米账号刷新设备列表")
+			return errors.New("音箱不存在，请先刷新设备列表")
 		}
 		if change.Enabled != nil {
 			sp.Enabled = *change.Enabled
@@ -667,6 +735,15 @@ func (p settingsPatch) apply(s *config.State) error {
 				return errors.New("名称格式错误")
 			}
 			sp.DLNAName = *change.Name
+		}
+		if change.DelayMS != nil {
+			if *change.DelayMS < 0 || *change.DelayMS > 3000 {
+				return errors.New("声卡延迟补偿范围为 0–3000 ms")
+			}
+			sp.DelayMS = *change.DelayMS
+		}
+		if change.AutoDelay != nil {
+			sp.AutoDelay = *change.AutoDelay
 		}
 		s.Speakers[did] = sp
 	}
@@ -736,20 +813,25 @@ func (a *API) websocket(w http.ResponseWriter, r *http.Request, token string) {
 			return errors.New("session expired")
 		}
 		_, _, n, running, _ := a.Manager.Info()
+		mpRunning, mpActive, mpError := a.Manager.MiPlayInfo()
 		proc := a.Manager.AudioProcess()
 		conn.SetWriteDeadline(time.Now().Add(3 * time.Second))
 		return conn.WriteJSON(map[string]any{
-			"type":            "status",
-			"dlna_running":    running,
-			"renderers_count": n,
-			"speakers":        a.Manager.Snapshots(),
+			"type":              "status",
+			"dlna_running":      running,
+			"renderers_count":   n,
+			"speakers":          a.Manager.Snapshots(),
+			"miplay_enabled":    a.Store.Snapshot().MiPlayEnabled,
+			"miplay_running":    mpRunning,
+			"miplay_active":     mpActive,
+			"miplay_error":      mpError,
 			"audio_eq_preset":   proc.EQPreset,
 			"audio_eq_bands":    proc.EQBands,
 			"audio_eq_profiles": eqProfilesOrEmpty(a.Store.Snapshot().AudioEQProfiles),
 			"audio_loudness":    proc.Loudness,
-			"audio_bitrate":   proc.Bitrate,
-			"multi_room":      a.Manager.MultiRoom(),
-			"sleep_timer":     a.Manager.SleepTimer(),
+			"audio_bitrate":     proc.Bitrate,
+			"multi_room":        a.Manager.MultiRoom(),
+			"sleep_timer":       a.Manager.SleepTimer(),
 		})
 	}
 	if err = sendStatus(); err != nil {

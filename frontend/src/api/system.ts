@@ -5,6 +5,11 @@ export interface SpeakerSetting {
   name: string
   dlna_name: string
   hardware: string
+  type?: string
+  audio_device?: string
+  audio_bus?: string
+  delay_ms?: number
+  auto_delay?: boolean
   enabled: boolean
   compatibility_mode: boolean
 }
@@ -32,6 +37,14 @@ export interface Settings {
   airplay2_port: number
   airplay2_running?: boolean
   airplay2_error?: string
+  miplay_enabled?: boolean
+  miplay_name?: string
+  miplay_port?: number
+  miplay_target?: string
+  miplay_device_type?: string
+  miplay_running?: boolean
+  miplay_active?: boolean
+  miplay_error?: string
   version: string
   engine_version: string
   hostname: string
@@ -89,6 +102,10 @@ export async function setSleepTimer(minutes: number): Promise<{ ok: boolean; sle
 
 export interface SystemStatus {
   ffmpeg_available?: boolean
+  miplay_enabled?: boolean
+  miplay_running?: boolean
+  miplay_active?: boolean
+  miplay_error?: string
   audio_eq_preset?: string
   audio_eq_bands?: number[]
   audio_eq_profiles?: EQProfile[]

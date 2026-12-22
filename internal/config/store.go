@@ -8,6 +8,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 )
 
@@ -17,8 +18,21 @@ type Speaker struct {
 	Name          string `json:"name"`
 	DLNAName      string `json:"dlna_name"`
 	Hardware      string `json:"hardware"`
+	Type          string `json:"type,omitempty"`
+	AudioDevice   string `json:"audio_device,omitempty"`
+	AudioBus      string `json:"audio_bus,omitempty"`
+	DelayMS       int    `json:"delay_ms,omitempty"`
+	AutoDelay     bool   `json:"auto_delay,omitempty"`
 	Enabled       bool   `json:"enabled"`
 	Compatibility bool   `json:"compatibility_mode"`
+}
+
+func IsLocalDID(did string) bool {
+	return strings.HasPrefix(did, "local:")
+}
+
+func (s Speaker) IsLocal() bool {
+	return s.Type == "local" || IsLocalDID(s.DID)
 }
 
 func (s Speaker) DisplayName() string {
@@ -103,9 +117,14 @@ type State struct {
 	Hostname        string             `json:"hostname"`
 	DLNAPort        int                `json:"dlna_port"`
 	AirPlay         bool               `json:"airplay_enabled"`
-	AirPlay2        bool               `json:"airplay2_enabled"`
-	AirPlay2Port    int                `json:"airplay2_port"`
-	AirPlay2Target  string             `json:"airplay2_target"`
+	AirPlay2         bool               `json:"airplay2_enabled"`
+	AirPlay2Port     int                `json:"airplay2_port"`
+	AirPlay2Target   string             `json:"airplay2_target"`
+	MiPlayEnabled    bool               `json:"miplay_enabled"`
+	MiPlayName       string             `json:"miplay_name"`
+	MiPlayPort       int                `json:"miplay_port"`
+	MiPlayTarget     string             `json:"miplay_target"`
+	MiPlayDeviceType string             `json:"miplay_device_type"`
 	AutoPlay        bool               `json:"auto_play_on_set_uri"`
 	AutoRecover     bool               `json:"auto_restart"`
 	DefaultVolume   int                `json:"default_volume"`
@@ -139,7 +158,7 @@ func Open(dir string) (*Store, error) {
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return nil, err
 	}
-	s := &Store{path: filepath.Join(dir, "miair-plus.json"), state: State{AutoCheckUpdate: true, Version: 1, Secret: Random(32), DLNAPort: 8311, AirPlay2Port: 7000, AirPlay: true, AutoPlay: true, AutoRecover: true, DefaultVolume: 40, CacheMB: 32, AudioID: "1582971365183456177", AudioEQPreset: "flat", AudioBitrate: 192, AI: DefaultAIConfig(), Speakers: map[string]Speaker{}}}
+	s := &Store{path: filepath.Join(dir, "miair-plus.json"), state: State{AutoCheckUpdate: true, Version: 1, Secret: Random(32), DLNAPort: 8311, AirPlay2Port: 7000, MiPlayName: "MiAir Plus", MiPlayPort: 8899, MiPlayDeviceType: "speaker", AirPlay: true, AutoPlay: true, AutoRecover: true, DefaultVolume: 40, CacheMB: 32, AudioID: "1582971365183456177", AudioEQPreset: "flat", AudioBitrate: 192, AI: DefaultAIConfig(), Speakers: map[string]Speaker{}}}
 	b, err := os.ReadFile(s.path)
 	if err == nil {
 		if err = json.Unmarshal(b, &s.state); err != nil {
@@ -162,6 +181,17 @@ func Open(dir string) (*Store, error) {
 	}
 	if s.state.AudioBitrate == 0 {
 		s.state.AudioBitrate = 192
+	}
+	if s.state.MiPlayPort == 0 {
+		s.state.MiPlayPort = 8899
+	}
+	if strings.TrimSpace(s.state.MiPlayName) == "" {
+		s.state.MiPlayName = "MiAir Plus"
+	}
+	switch s.state.MiPlayDeviceType {
+	case "speaker", "display_speaker", "tv":
+	default:
+		s.state.MiPlayDeviceType = "speaker"
 	}
 	defAI := DefaultAIConfig()
 	if s.state.AI.BaseURL == "" {

@@ -516,8 +516,13 @@ func build(opts buildOptions) error {
 			if err = verifyRuntime(runtimeSource, arch); err != nil {
 				return err
 			}
-			for _, dir := range []string{"bin", "lib", "licenses"} {
+			for _, dir := range []string{"bin", "lib", "share", "licenses"} {
 				srcDir := filepath.Join(runtimeSource, dir)
+				if dir == "share" {
+					if _, statErr := os.Stat(srcDir); os.IsNotExist(statErr) {
+						continue
+					}
+				}
 				dstDir := filepath.Join(stage, "app/runtime", arch, dir)
 				if dir == "lib" {
 					err = copyRuntimeLibsDedup(srcDir, dstDir)

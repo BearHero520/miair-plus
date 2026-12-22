@@ -150,15 +150,29 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	_, _ = io.CopyBuffer(w, resp.Body, make([]byte, 32*1024))
 }
 
+// LiveTelemetry captures real-time HTTP delivery lag observed when remote
+// speakers (e.g. Xiaomi MiNA players) attach to the live MP3 ring.
+type LiveTelemetry struct {
+	Clients         int
+	StartLagBytes   int64
+	FirstFlushDelay time.Duration
+	LastConnectAt   time.Time
+}
+
 // Live is a fixed-size ring. Slow consumers are disconnected instead of growing
 // memory or blocking the audio decoder. Absolute offsets survive wraparound.
 type Live struct {
-	mu      sync.Mutex
-	data    []byte
-	end     int64
-	changed chan struct{}
-	closed  bool
-	mime    string
+	mu        sync.Mutex
+	data      []byte
+	end       int64
+	changed   chan struct{}
+	closed    bool
+	mime      string
+	clients   int
+	startLag  int64
+	firstRTT  time.Duration
+	lastConn  time.Time
+	onConnect func(LiveTelemetry)
 }
 
 func NewLive(bytes int, mime string) *Live {
@@ -166,6 +180,23 @@ func NewLive(bytes int, mime string) *Live {
 		bytes = 65536
 	}
 	return &Live{data: make([]byte, bytes), changed: make(chan struct{}), mime: mime}
+}
+
+func (l *Live) SetOnConnect(fn func(LiveTelemetry)) {
+	l.mu.Lock()
+	l.onConnect = fn
+	l.mu.Unlock()
+}
+
+func (l *Live) Telemetry() LiveTelemetry {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return LiveTelemetry{
+		Clients:         l.clients,
+		StartLagBytes:   l.startLag,
+		FirstFlushDelay: l.firstRTT,
+		LastConnectAt:   l.lastConn,
+	}
 }
 func (l *Live) Write(p []byte) (int, error) {
 	l.mu.Lock()
@@ -211,9 +242,20 @@ func (l *Live) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	const liveStartWindow = 16384
 	cursor := int64(0)
 	started := false
+	firstFlushed := false
+	var firstWriteAt time.Time
+	var initialLagBytes int64
+	l.mu.Lock()
+	l.clients++
+	l.mu.Unlock()
 	diagnostics.Event("info", "音频流", "播放器开始拉取实时音频", map[string]string{"客户端": r.RemoteAddr, "Range": r.Header.Get("Range")})
 	var sent int64
 	defer func() {
+		l.mu.Lock()
+		if l.clients > 0 {
+			l.clients--
+		}
+		l.mu.Unlock()
 		diagnostics.Event("info", "音频流", "播放器结束拉取实时音频", map[string]string{"客户端": r.RemoteAddr, "已发送字节": strconv.FormatInt(sent, 10)})
 	}()
 	// A live stream has no fixed length or seekable representation. Ignore
@@ -237,6 +279,8 @@ func (l *Live) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			} else {
 				cursor = oldest
 			}
+			initialLagBytes = l.end - cursor
+			firstWriteAt = time.Now()
 		}
 		if cursor < oldest {
 			l.mu.Unlock()
@@ -262,6 +306,25 @@ func (l *Live) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			if err := rc.Flush(); err != nil {
 				return
+			}
+			if !firstFlushed {
+				firstFlushed = true
+				rtt := time.Since(firstWriteAt)
+				l.mu.Lock()
+				l.startLag = initialLagBytes
+				l.firstRTT = rtt
+				l.lastConn = time.Now()
+				snap := LiveTelemetry{
+					Clients:         l.clients,
+					StartLagBytes:   l.startLag,
+					FirstFlushDelay: l.firstRTT,
+					LastConnectAt:   l.lastConn,
+				}
+				cb := l.onConnect
+				l.mu.Unlock()
+				if cb != nil {
+					go cb(snap)
+				}
 			}
 			continue
 		}

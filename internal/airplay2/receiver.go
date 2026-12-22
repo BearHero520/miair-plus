@@ -29,6 +29,8 @@ type Options struct {
 	Host, Name, Directory, Runtime, FFmpeg string
 	Port                                   int
 	Target                                 airplay.Target
+	DirectPCM                              airplay.DirectPCMOpener
+	HasMultiRoomPeer                       func() bool
 	Publish                                func(*media.Live) (string, func())
 	Process                                func() media.AudioProcess
 	Analyzer                               *media.Analyzer
@@ -314,6 +316,7 @@ func (r *Receiver) bridge(ctx context.Context, o Options, pcm io.Reader, metadat
 	var live *media.Live
 	var stop context.CancelFunc
 	var unpublish func()
+	var directClose func()
 	var playDone chan struct{}
 	var lastPCM time.Time
 	volumeCh := make(chan int, 1)
@@ -337,8 +340,18 @@ func (r *Receiver) bridge(ctx context.Context, o Options, pcm io.Reader, metadat
 		}
 		stop()
 		decoder.Close()
-		live.Close()
-		unpublish()
+		if directClose != nil {
+			directClose()
+			directClose = nil
+		}
+		if live != nil {
+			live.Close()
+			live = nil
+		}
+		if unpublish != nil {
+			unpublish()
+			unpublish = nil
+		}
 		<-playDone
 		drainVolume()
 		endCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -394,32 +407,67 @@ func (r *Receiver) bridge(ctx context.Context, o Options, pcm io.Reader, metadat
 			if decoder == nil {
 				audioCtx, cancel := context.WithCancel(ctx)
 				stop = cancel
-				live = media.NewLive(512*1024, "audio/mpeg")
-				url, remove := o.Publish(live)
-				unpublish = remove
 				ready := make(chan struct{})
+				var rawPCMWriter func([]byte) error
+				hasPeers := o.HasMultiRoomPeer != nil && o.HasMultiRoomPeer()
+				if o.DirectPCM != nil {
+					w, closeFn, e := o.DirectPCM(audioCtx, 44100, 2, "airplay2")
+					if e != nil {
+						cancel()
+						r.fail(fmt.Errorf("打开本机声卡失败: %w", e))
+						return
+					}
+					rawPCMWriter = w
+					directClose = closeFn
+				}
+				var outWriter io.Writer
+				streamArg := ""
+				if o.DirectPCM == nil || hasPeers {
+					live = media.NewLive(512*1024, "audio/mpeg")
+					url, remove := o.Publish(live)
+					unpublish = remove
+					if o.DirectPCM != nil {
+						streamArg = "direct+" + url
+					} else {
+						streamArg = url
+					}
+					outWriter = &audioReady{Writer: live, ready: ready}
+				} else {
+					close(ready)
+				}
 				var proc media.AudioProcess
 				if o.Process != nil {
 					proc = o.Process()
 				}
-				d, e := airplay.NewDecoderWithOptions(audioCtx, o.FFmpeg, airplay.SDP{Codec: "L16", Rate: 44100, Channels: 2}, &audioReady{Writer: live, ready: ready}, airplay.DecoderOptions{
-					Process:     proc,
-					ProcessFunc: o.Process,
-					Analyzer:    o.Analyzer,
-					SpeakerDID:  o.SpeakerDID,
-					Source:      "airplay2",
+				d, e := airplay.NewDecoderWithOptions(audioCtx, o.FFmpeg, airplay.SDP{Codec: "L16", Rate: 44100, Channels: 2}, outWriter, airplay.DecoderOptions{
+					Process:      proc,
+					ProcessFunc:  o.Process,
+					Analyzer:     o.Analyzer,
+					SpeakerDID:   o.SpeakerDID,
+					Source:       "airplay2",
+					RawPCMWriter: rawPCMWriter,
 				})
 				if e != nil {
 					cancel()
-					live.Close()
-					remove()
+					if directClose != nil {
+						directClose()
+						directClose = nil
+					}
+					if live != nil {
+						live.Close()
+						live = nil
+					}
+					if unpublish != nil {
+						unpublish()
+						unpublish = nil
+					}
 					r.fail(e)
 					return
 				}
 				decoder = d
 				playDone = make(chan struct{})
 				done := playDone
-				go func() {
+				go func(targetStream string) {
 					defer close(done)
 					select {
 					case <-ready:
@@ -433,9 +481,13 @@ func (r *Receiver) bridge(ctx context.Context, o Options, pcm io.Reader, metadat
 					if audioCtx.Err() != nil {
 						return
 					}
-					log.Printf("AirPlay 2: 转码音频已就绪，正在通知音箱播放")
-					if e := o.Target.StartAirPlay(audioCtx, url, "AirPlay 2"); e != nil && audioCtx.Err() == nil {
-						r.fail(fmt.Errorf("小米音箱启动播放失败: %w", e))
+					if targetStream == "" {
+						log.Printf("AirPlay 2: 本机声卡无损直通已就绪")
+					} else {
+						log.Printf("AirPlay 2: 转码音频已就绪，正在通知音箱播放")
+					}
+					if e := o.Target.StartAirPlay(audioCtx, targetStream, "AirPlay 2"); e != nil && audioCtx.Err() == nil {
+						r.fail(fmt.Errorf("音箱启动播放失败: %w", e))
 						return
 					}
 					// Apply subsequent AirPlay 2 volume changes directly to the speaker's
@@ -476,7 +528,7 @@ func (r *Receiver) bridge(ctx context.Context, o Options, pcm io.Reader, metadat
 						}
 						vCancel()
 					}
-				}()
+				}(streamArg)
 			}
 			// Hard-mute PCM whenever AirPlay volume is 0 so speakers with a non-zero
 			// minimum hardware volume (e.g. clamped to 4) still go completely silent.

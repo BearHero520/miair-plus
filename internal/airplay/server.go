@@ -27,6 +27,8 @@ type Target interface {
 	SetVolume(context.Context, int) error
 	Metadata(string, string)
 }
+type DirectPCMOpener func(ctx context.Context, rate, channels int, source string) (writeLE func([]byte) error, closeFn func(), err error)
+
 type Server struct {
 	mu                 sync.Mutex
 	host, name, ffmpeg string
@@ -40,6 +42,8 @@ type Server struct {
 	publish            func(*media.Live) (string, func())
 	process            func() media.AudioProcess
 	analyzer           *media.Analyzer
+	directPCM          DirectPCMOpener
+	hasMultiRoomPeers  func() bool
 	active             *session
 	wg                 sync.WaitGroup
 	announce           bool
@@ -49,6 +53,13 @@ func (s *Server) SetAudioHooks(process func() media.AudioProcess, analyzer *medi
 	s.mu.Lock()
 	s.process = process
 	s.analyzer = analyzer
+	s.mu.Unlock()
+}
+
+func (s *Server) SetDirectPCM(open DirectPCMOpener, hasMultiRoomPeers func() bool) {
+	s.mu.Lock()
+	s.directPCM = open
+	s.hasMultiRoomPeers = hasMultiRoomPeers
 	s.mu.Unlock()
 }
 
@@ -170,6 +181,7 @@ type session struct {
 	decoder               *Decoder
 	live                  *media.Live
 	unpublish             func()
+	directClose           func()
 	stream                string
 	packets               chan []byte
 	flush                 chan struct{}
@@ -196,6 +208,9 @@ func (ss *session) run() {
 			ss.decoder.Close()
 		}
 		ss.wg.Wait()
+		if ss.directClose != nil {
+			ss.directClose()
+		}
 		if ss.live != nil {
 			ss.live.Close()
 		}
@@ -323,7 +338,7 @@ func (ss *session) handle(method string, h textproto.MIMEHeader, body []byte) (i
 		ss.announced = true
 		diagnostics.Event("info", "AirPlay", "收到音频会话", map[string]string{"音箱": ss.server.name, "编码": sdp.Codec})
 	case "SETUP":
-		if !ss.announced || ss.live != nil {
+		if !ss.announced || ss.decoder != nil {
 			return 455, result, nil
 		}
 		transport := h.Get("Transport")
@@ -336,22 +351,53 @@ func (ss *session) handle(method string, h textproto.MIMEHeader, body []byte) (i
 			return 503, result, nil
 		}
 		ss.server.active = ss
-		ss.server.mu.Unlock()
-		ss.live = media.NewLive(2<<20, "audio/mpeg")
-		ss.stream, ss.unpublish = ss.server.publish(ss.live)
-		ss.server.mu.Lock()
 		procFn, analyzer, speakerDID := ss.server.process, ss.server.analyzer, ss.server.speakerDID
+		directPCM, hasPeersFn := ss.server.directPCM, ss.server.hasMultiRoomPeers
 		ss.server.mu.Unlock()
 		var proc media.AudioProcess
 		if procFn != nil {
 			proc = procFn()
 		}
-		decoder, err := NewDecoderWithOptions(ss.ctx, ss.server.ffmpeg, ss.sdp, ss.live, DecoderOptions{
-			Process:     proc,
-			ProcessFunc: procFn,
-			Analyzer:    analyzer,
-			SpeakerDID:  speakerDID,
-			Source:      "airplay",
+		var rawPCMWriter func([]byte) error
+		hasPeers := hasPeersFn != nil && hasPeersFn()
+		if directPCM != nil {
+			rate := ss.sdp.Rate
+			if rate <= 0 {
+				rate = 44100
+			}
+			ch := ss.sdp.Channels
+			if ch < 1 || ch > 2 {
+				ch = 2
+			}
+			w, closeFn, err := directPCM(ss.ctx, rate, ch, "airplay")
+			if err != nil {
+				diagnostics.Event("error", "AirPlay", "打开本机声卡失败", map[string]string{"原因": err.Error()})
+				return 500, result, nil
+			}
+			rawPCMWriter = w
+			ss.directClose = closeFn
+		}
+		var outWriter io.Writer
+		if directPCM == nil || hasPeers {
+			ss.live = media.NewLive(2<<20, "audio/mpeg")
+			streamURL, unpub := ss.server.publish(ss.live)
+			ss.unpublish = unpub
+			if directPCM != nil {
+				ss.stream = "direct+" + streamURL
+			} else {
+				ss.stream = streamURL
+			}
+			outWriter = ss.live
+		} else {
+			ss.stream = ""
+		}
+		decoder, err := NewDecoderWithOptions(ss.ctx, ss.server.ffmpeg, ss.sdp, outWriter, DecoderOptions{
+			Process:      proc,
+			ProcessFunc:  procFn,
+			Analyzer:     analyzer,
+			SpeakerDID:   speakerDID,
+			Source:       "airplay",
+			RawPCMWriter: rawPCMWriter,
 		})
 		if err != nil {
 			return 500, result, nil
@@ -377,22 +423,26 @@ func (ss *session) handle(method string, h textproto.MIMEHeader, body []byte) (i
 			ss.wg.Add(1)
 			go func() {
 				defer ss.wg.Done()
-				timer := time.NewTimer(5 * time.Second)
-				defer timer.Stop()
-				tick := time.NewTicker(20 * time.Millisecond)
-				defer tick.Stop()
-				for ss.live.Size() < 4096 {
-					select {
-					case <-ss.ctx.Done():
-						return
-					case <-timer.C:
-						diagnostics.Event("error", "AirPlay", "等待转码音频超时，请检查发送端音频、UDP 连通性及 FFmpeg 日志", map[string]string{"已生成字节": strconv.FormatInt(ss.live.Size(), 10)})
-						ss.cancel()
-						return
-					case <-tick.C:
+				if ss.live != nil {
+					timer := time.NewTimer(5 * time.Second)
+					defer timer.Stop()
+					tick := time.NewTicker(20 * time.Millisecond)
+					defer tick.Stop()
+					for ss.live.Size() < 4096 {
+						select {
+						case <-ss.ctx.Done():
+							return
+						case <-timer.C:
+							diagnostics.Event("error", "AirPlay", "等待转码音频超时，请检查发送端音频、UDP 连通性及 FFmpeg 日志", map[string]string{"已生成字节": strconv.FormatInt(ss.live.Size(), 10)})
+							ss.cancel()
+							return
+						case <-tick.C:
+						}
 					}
+					diagnostics.Event("info", "AirPlay", "转码音频已就绪，正在通知音箱播放", nil)
+				} else {
+					diagnostics.Event("info", "AirPlay", "本机声卡无损直通已就绪", nil)
 				}
-				diagnostics.Event("info", "AirPlay", "转码音频已就绪，正在通知音箱播放", nil)
 				select {
 				case ss.play <- h.Get("User-Agent"):
 				case <-ss.ctx.Done():

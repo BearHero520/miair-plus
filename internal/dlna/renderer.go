@@ -26,6 +26,11 @@ type Snapshot struct {
 	Name          string     `json:"name"`
 	DLNAName      string     `json:"dlna_name"`
 	Hardware      string     `json:"hardware"`
+	Type          string     `json:"type,omitempty"`
+	AudioDevice   string     `json:"audio_device,omitempty"`
+	AudioBus      string     `json:"audio_bus,omitempty"`
+	DelayMS       int        `json:"delay_ms,omitempty"`
+	AutoDelay     bool       `json:"auto_delay,omitempty"`
 	Enabled       bool       `json:"enabled"`
 	Compatibility bool       `json:"compatibility_mode"`
 	UDN           string     `json:"udn"`
@@ -105,9 +110,13 @@ func (r *Renderer) Snapshot() Snapshot {
 	defer r.mu.Unlock()
 	source := "dlna"
 	if r.airplay {
-		source = "airplay"
+		if strings.Contains(r.airClient, "小米妙播") {
+			source = "miplay"
+		} else {
+			source = "airplay"
+		}
 	}
-	return Snapshot{DID: r.cfg.DID, Name: r.cfg.Name, DLNAName: r.cfg.DisplayName(), Hardware: r.cfg.Hardware, Enabled: r.cfg.Enabled, Compatibility: r.cfg.Compatibility, UDN: UUID(r.cfg.DID), State: r.state, URI: r.uri, AirPlay: r.airplay, Client: r.airClient, Volume: r.volume, Mute: r.mute, Position: r.positionLocked(), Duration: r.duration, Metadata: r.metadata, NextURI: r.nextURI, NameSync: "synced", Error: r.lastError, NowPlaying: NowPlaying{Playing: r.state == "PLAYING", Source: source, Title: r.title, Artist: r.artist, Client: r.airClient}}
+	return Snapshot{DID: r.cfg.DID, Name: r.cfg.Name, DLNAName: r.cfg.DisplayName(), Hardware: r.cfg.Hardware, Type: r.cfg.Type, AudioDevice: r.cfg.AudioDevice, AudioBus: r.cfg.AudioBus, DelayMS: r.cfg.DelayMS, AutoDelay: r.cfg.AutoDelay, Enabled: r.cfg.Enabled, Compatibility: r.cfg.Compatibility, UDN: UUID(r.cfg.DID), State: r.state, URI: r.uri, AirPlay: r.airplay, Client: r.airClient, Volume: r.volume, Mute: r.mute, Position: r.positionLocked(), Duration: r.duration, Metadata: r.metadata, NextURI: r.nextURI, NameSync: "synced", Error: r.lastError, NowPlaying: NowPlaying{Playing: r.state == "PLAYING", Source: source, Title: r.title, Artist: r.artist, Client: r.airClient}}
 }
 func (r *Renderer) invalidateLocked() {
 	r.generation++
@@ -423,16 +432,28 @@ func (r *Renderer) StartAirPlay(ctx context.Context, stream, client string) erro
 	r.invalidateLocked()
 	generation := r.generation
 	r.mu.Unlock()
+	directLocal := stream == ""
+	peerStream := stream
+	if strings.HasPrefix(stream, "direct+") {
+		directLocal = true
+		peerStream = strings.TrimPrefix(stream, "direct+")
+	}
 	peers := r.peers()
 	var wg sync.WaitGroup
-	for _, peer := range peers {
-		wg.Add(1)
-		go func(pr *Renderer) {
-			defer wg.Done()
-			if perr := pr.StartAirPlayAsPeer(ctx, stream, client); perr != nil {
-				diagnostics.Event("warn", "全屋播放", "成员音箱 AirPlay 同步开播失败", map[string]string{"音箱": pr.Config().DisplayName(), "原因": perr.Error()})
-			}
-		}(peer)
+	if peerStream != "" {
+		for _, peer := range peers {
+			wg.Add(1)
+			go func(pr *Renderer) {
+				defer wg.Done()
+				if perr := pr.StartAirPlayAsPeer(ctx, peerStream, client); perr != nil {
+					diagnostics.Event("warn", "全屋播放", "成员音箱 AirPlay 同步开播失败", map[string]string{"音箱": pr.Config().DisplayName(), "原因": perr.Error()})
+				}
+			}(peer)
+		}
+	}
+	defaultTitle := "AirPlay 音频"
+	if strings.Contains(client, "小米妙播") {
+		defaultTitle = "小米妙播音频"
 	}
 	err := r.commandAt(ctx, generation, func(ctx context.Context, s config.Speaker) error {
 		r.mu.Lock()
@@ -441,14 +462,16 @@ func (r *Renderer) StartAirPlay(ctx context.Context, stream, client string) erro
 			volume = 0
 		}
 		r.mu.Unlock()
-		if err := r.controller.Play(ctx, s, stream); err != nil {
-			return err
+		if !directLocal {
+			if err := r.controller.Play(ctx, s, peerStream); err != nil {
+				return err
+			}
 		}
-		// AirPlay 2 syncs hardware volume on explicit slider changes and hard-mutes
+		// AirPlay 2 / MiPlay sync volume on explicit slider changes and hard-mute
 		// PCM when muted, so avoid overwriting the speaker's current volume on every
 		// start/reconnect (which causes a button-click chime and can snap back to a
 		// stale cached volume).
-		if client != "AirPlay 2" {
+		if client != "AirPlay 2" && !strings.Contains(client, "小米妙播") {
 			if err := r.controller.Volume(ctx, s, volume); err != nil {
 				diagnostics.Event("warn", "AirPlay", "播放指令已发送，但音箱音量设置失败", map[string]string{"音箱": s.DisplayName(), "原因": err.Error()})
 			}
@@ -457,14 +480,15 @@ func (r *Renderer) StartAirPlay(ctx context.Context, stream, client string) erro
 	}, func() {
 		r.airplay = true
 		r.airClient = client
-		r.airplayStream = stream
+		r.airplayStream = peerStream
 		r.groupFollower = false
 		r.state = "PLAYING"
 		r.started = time.Now()
 		r.position = 0
 		r.uri = ""
-		r.title = "AirPlay 音频"
-		r.artist = ""
+		if r.title == "" || r.title == "AirPlay 音频" || r.title == "小米妙播音频" {
+			r.title = defaultTitle
+		}
 		r.duration = 0
 	})
 	wg.Wait()

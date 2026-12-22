@@ -5,6 +5,11 @@ export interface SpeakerStatus {
   name: string
   dlna_name: string
   hardware: string
+  type?: string
+  audio_device?: string
+  audio_bus?: string
+  delay_ms?: number
+  auto_delay?: boolean
   enabled: boolean
   compatibility_mode: boolean
   udn: string
@@ -15,6 +20,47 @@ export interface SpeakerStatus {
   volume?: number
   name_sync?: "idle" | "pending" | "synced" | "failed"
   name_sync_error?: string
+}
+
+export interface LocalAudioDevice {
+  did: string
+  card_index: number
+  card_id: string
+  device_index: number
+  name: string
+  card_name: string
+  pcm_name: string
+  alsa_device: string
+  bus: 'usb' | 'pci' | 'hdmi' | 'virtual' | 'other' | string
+  usb_vendor?: string
+  usb_product?: string
+}
+
+export interface SavedLocalSpeaker {
+  did: string
+  name: string
+  dlna_name?: string
+  hardware?: string
+  type?: string
+  audio_device?: string
+  audio_bus?: string
+  delay_ms?: number
+  auto_delay?: boolean
+  enabled: boolean
+}
+
+export interface LocalAudioDiagnostics {
+  platform: string
+  supported: boolean
+  dev_snd_exists: boolean
+  dev_snd_accessible: boolean
+  alsa_config_path: string
+  backend: string
+  backend_ready: boolean
+  devices: LocalAudioDevice[]
+  status: string
+  hint: string
+  saved_speakers: Record<string, SavedLocalSpeaker>
 }
 
 export interface CloudDevice {
@@ -55,5 +101,58 @@ export async function setSpeakerVolume(did: string, volume: number) {
 // 快捷控制音箱播放状态（play / pause / stop），全屋开启时自动联动成员
 export async function controlSpeaker(did: string, action: 'play' | 'pause' | 'stop') {
   const { data } = await http.post(`/speakers/${did}/control`, { action })
+  return data
+}
+
+export async function fetchLocalAudioDevices(): Promise<LocalAudioDiagnostics> {
+  const { data } = await http.get('/local-audio/devices')
+  return data
+}
+
+export async function toggleLocalAudioDevice(payload: {
+  did: string
+  name?: string
+  dlna_name?: string
+  audio_device?: string
+  audio_bus?: string
+  hardware?: string
+  enabled: boolean
+  delay_ms?: number
+  auto_delay?: boolean
+}) {
+  const { data } = await http.post('/local-audio/enable', payload)
+  return data
+}
+
+export async function removeLocalAudioDevice(did: string) {
+  const { data } = await http.delete(`/local-audio/${encodeURIComponent(did)}`)
+  return data
+}
+
+export async function testLocalAudioDevice(audioDevice: string): Promise<{ ok: boolean; message?: string }> {
+  const { data } = await http.post('/local-audio/test', { audio_device: audioDevice })
+  return data
+}
+
+export interface LocalDelayCalibration {
+  ok: boolean
+  recommended_ms: number
+  method: 'live_stream' | 'rpc_probe' | 'bitrate_estimate' | string
+  bitrate_kbps: number
+  peer_count: number
+  detail: string
+}
+
+export async function calibrateLocalAudioDelay(did: string): Promise<LocalDelayCalibration> {
+  const { data } = await http.post('/local-audio/calibrate', { did })
+  return data
+}
+
+export async function setSpeakerDelay(did: string, delayMs: number, autoDelay?: boolean) {
+  const patch: Record<string, unknown> = { delay_ms: delayMs }
+  if (typeof autoDelay === 'boolean') patch.auto_delay = autoDelay
+  const { data } = await http.post('/settings', {
+    speakers: { [did]: patch },
+  })
   return data
 }

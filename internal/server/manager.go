@@ -10,7 +10,9 @@ import (
 	"github.com/BearHero520/miair-plus/internal/config"
 	"github.com/BearHero520/miair-plus/internal/diagnostics"
 	"github.com/BearHero520/miair-plus/internal/dlna"
+	"github.com/BearHero520/miair-plus/internal/localaudio"
 	"github.com/BearHero520/miair-plus/internal/media"
+	"github.com/BearHero520/miair-plus/internal/miplay"
 	"github.com/BearHero520/miair-plus/internal/xiaomi"
 	"log"
 	"net"
@@ -18,6 +20,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 )
@@ -34,6 +37,7 @@ type Manager struct {
 	ctx         context.Context
 	store       *config.Store
 	client      *xiaomi.Client
+	local       *localaudio.Controller
 	renderers   map[string]*dlna.Renderer
 	air         map[string]*airplay.Server
 	ap2         *airplay2.Receiver
@@ -41,6 +45,11 @@ type Manager struct {
 	ap2Error    string
 	ap2Running  bool
 	ap2Status   *airplay2.Receiver
+	mp          *miplay.Receiver
+	mpKey       string
+	mpError     string
+	mpRunning   bool
+	mpStatus    *miplay.Receiver
 	live        map[string]*media.Live
 	names       map[string]string
 	errors      map[string]string
@@ -73,9 +82,356 @@ type SleepTimerState struct {
 
 func NewManager(ctx context.Context, store *config.Store, client *xiaomi.Client, noDiscovery bool) *Manager {
 	m := &Manager{ctx: ctx, store: store, client: client, noDiscovery: noDiscovery, renderers: map[string]*dlna.Renderer{}, air: map[string]*airplay.Server{}, live: map[string]*media.Live{}, names: map[string]string{}, errors: map[string]string{}, wake: make(chan struct{}, 1), events: dlna.NewEvents(ctx), analyzer: media.NewAnalyzer(), ttsClips: map[string]ttsClip{}}
+	m.local = localaudio.NewController(
+		func() string {
+			m.mu.RLock()
+			defer m.mu.RUnlock()
+			if m.ffmpeg != "" {
+				return m.ffmpeg
+			}
+			return findFFmpeg(m.store.Snapshot().FFmpeg)
+		},
+		airplay2.RuntimeDir,
+		m.AudioProcess,
+		m.analyzer,
+		func() int { return m.store.Snapshot().DefaultVolume },
+	)
+	m.local.SetDelayActiveHook(func(did string) bool {
+		// In Controller.Play (HTTP/DLNA/follower path), only delay local ALSA output
+		// when there is at least one remote Xiaomi cloud speaker in the multi-room group.
+		// When all multi-room members are local USB soundcards (or this USB card is a
+		// follower pulling /live/<id> from a direct-PCM USB master), avoid double-delaying.
+		for _, peer := range m.multiRoomPeers(did) {
+			if !peer.Config().IsLocal() {
+				return true
+			}
+		}
+		return false
+	})
 	m.aiEngine = ai.NewEngine(store, client, m.publishTTS)
 	m.alarms = newAlarms(store, m)
 	return m
+}
+
+func (m *Manager) directPCMOpener(did string) airplay.DirectPCMOpener {
+	return func(ctx context.Context, rate, channels int, source string) (func([]byte) error, func(), error) {
+		sp, ok := m.store.Snapshot().Speakers[did]
+		if !ok || !sp.IsLocal() {
+			return nil, nil, fmt.Errorf("本机声卡音箱不存在")
+		}
+		applyDelay := len(m.multiRoomPeers(did)) > 0
+		if applyDelay && sp.AutoDelay {
+			est := m.estimateLocalDelay(ctx, did, nil, false)
+			sp.DelayMS = est.RecommendedMS
+		}
+		sink, closeFn, err := m.local.OpenDirectPCM(ctx, sp, rate, channels, source, applyDelay)
+		if err != nil {
+			return nil, nil, err
+		}
+		return sink.WritePCM16LE, closeFn, nil
+	}
+}
+
+// DelayEstimate describes an automatically measured or estimated multi-room
+// alignment delay for a local ALSA soundcard paired with Xiaomi cloud speakers.
+type DelayEstimate struct {
+	RecommendedMS int    `json:"recommended_ms"`
+	Method        string `json:"method"`
+	BitrateKbps   int    `json:"bitrate_kbps"`
+	PeerCount     int    `json:"peer_count"`
+	Detail        string `json:"detail"`
+}
+
+func speakerBufferBaselineMS(hardware string) int {
+	h := strings.ToUpper(hardware)
+	switch {
+	case strings.Contains(h, "L16A"), strings.Contains(h, "L17A"), strings.Contains(h, "L15A"),
+		strings.Contains(h, "OH2"), strings.Contains(h, "X08C"), strings.Contains(h, "X08E"), strings.Contains(h, "X8F"):
+		return 420
+	default:
+		return 520
+	}
+}
+
+func roundDelay50(ms int) int {
+	if ms < 150 {
+		ms = 150
+	}
+	if ms > 2500 {
+		ms = 2500
+	}
+	return ((ms + 25) / 50) * 50
+}
+
+func (m *Manager) estimateLocalDelay(ctx context.Context, localDID string, liveTel *media.LiveTelemetry, probeRPC bool) DelayEstimate {
+	state := m.store.Snapshot()
+	bitrate := state.AudioBitrate
+	if bitrate != 192 && bitrate != 256 && bitrate != 320 {
+		bitrate = 192
+	}
+
+	// Collect Xiaomi peer speakers (prefer active multi-room members, fallback to enabled Xiaomi speakers).
+	var peers []config.Speaker
+	mr := m.MultiRoom()
+	for _, id := range mr.Speakers {
+		if id == localDID {
+			continue
+		}
+		if sp, ok := state.Speakers[id]; ok && sp.Enabled && !sp.IsLocal() {
+			peers = append(peers, sp)
+		}
+	}
+	if len(peers) == 0 {
+		for id, sp := range state.Speakers {
+			if id != localDID && sp.Enabled && !sp.IsLocal() {
+				peers = append(peers, sp)
+			}
+		}
+	}
+
+	pipelineMS := 480
+	if len(peers) > 0 {
+		sum := 0
+		for _, p := range peers {
+			sum += speakerBufferBaselineMS(p.Hardware)
+		}
+		pipelineMS = sum / len(peers)
+	}
+
+	// Prefer real-time HTTP stream telemetry from an active Live ring if available.
+	tel := liveTel
+	if tel == nil {
+		m.mu.RLock()
+		for _, lv := range m.live {
+			t := lv.Telemetry()
+			if t.Clients > 0 && !t.LastConnectAt.IsZero() && time.Since(t.LastConnectAt) < 10*time.Minute {
+				copyT := t
+				if tel == nil || copyT.LastConnectAt.After(tel.LastConnectAt) {
+					tel = &copyT
+				}
+			}
+		}
+		m.mu.RUnlock()
+	}
+	if tel != nil && tel.Clients > 0 && !tel.LastConnectAt.IsZero() {
+		lagBytes := tel.StartLagBytes
+		if lagBytes <= 0 {
+			lagBytes = 16384
+		}
+		streamLagMS := int((lagBytes * 8) / int64(bitrate))
+		flushMS := int(tel.FirstFlushDelay.Milliseconds())
+		if flushMS < 0 {
+			flushMS = 0
+		}
+		if flushMS > 400 {
+			flushMS = 400
+		}
+		rec := roundDelay50(streamLagMS + pipelineMS + flushMS)
+		return DelayEstimate{
+			RecommendedMS: rec,
+			Method:        "live_stream",
+			BitrateKbps:   bitrate,
+			PeerCount:     len(peers),
+			Detail:        fmt.Sprintf("基于实时流实测（流窗口 %d ms + 音箱解码缓冲 %d ms + 传输响应 %d ms，%d kbps）", streamLagMS, pipelineMS, flushMS, bitrate),
+		}
+	}
+
+	windowMS := (16384 * 8) / bitrate
+	if probeRPC && state.Xiaomi.UserID != "" && len(peers) > 0 {
+		var rttSum time.Duration
+		okCount := 0
+		limit := len(peers)
+		if limit > 2 {
+			limit = 2
+		}
+		for i := 0; i < limit; i++ {
+			pctx, cancel := context.WithTimeout(ctx, 2500*time.Millisecond)
+			t0 := time.Now()
+			_, err := m.client.Status(pctx, peers[i])
+			cancel()
+			if err == nil {
+				rttSum += time.Since(t0)
+				okCount++
+			}
+		}
+		if okCount > 0 {
+			avgRTT := rttSum / time.Duration(okCount)
+			netMS := int(avgRTT.Milliseconds() / 2)
+			if netMS > 350 {
+				netMS = 350
+			}
+			rec := roundDelay50(windowMS + pipelineMS + netMS)
+			return DelayEstimate{
+				RecommendedMS: rec,
+				Method:        "rpc_probe",
+				BitrateKbps:   bitrate,
+				PeerCount:     okCount,
+				Detail:        fmt.Sprintf("已探测 %d 台小爱音箱（流窗口 %d ms + 音箱解码缓冲 %d ms + 网络响应 %d ms，%d kbps）", okCount, windowMS, pipelineMS, netMS, bitrate),
+			}
+		}
+	}
+
+	rec := roundDelay50(windowMS + pipelineMS)
+	return DelayEstimate{
+		RecommendedMS: rec,
+		Method:        "bitrate_estimate",
+		BitrateKbps:   bitrate,
+		PeerCount:     len(peers),
+		Detail:        fmt.Sprintf("按 %d kbps 实时流窗口（%d ms）+ 音箱解码缓冲（%d ms）自适应估算；与小爱混播时会自动根据实时流微调", bitrate, windowMS, pipelineMS),
+	}
+}
+
+func (m *Manager) onLiveStreamTelemetry(tel media.LiveTelemetry) {
+	mr := m.MultiRoom()
+	if !mr.Enabled || len(mr.Speakers) < 2 {
+		return
+	}
+	state := m.store.Snapshot()
+	for _, did := range mr.Speakers {
+		sp, ok := state.Speakers[did]
+		if !ok || !sp.IsLocal() || !sp.AutoDelay {
+			continue
+		}
+		est := m.estimateLocalDelay(m.ctx, did, &tel, false)
+		m.local.UpdateDelay(did, est.RecommendedMS)
+		if sp.DelayMS != est.RecommendedMS {
+			targetDID := did
+			rec := est.RecommendedMS
+			_ = m.store.Update(func(s *config.State) error {
+				if cur, exists := s.Speakers[targetDID]; exists && cur.AutoDelay {
+					cur.DelayMS = rec
+					s.Speakers[targetDID] = cur
+				}
+				return nil
+			})
+			if r := m.Lookup(dlna.UUID(targetDID)); r != nil {
+				if updated, ok := m.store.Snapshot().Speakers[targetDID]; ok {
+					r.Update(updated)
+				}
+			}
+			diagnostics.Event("info", "本机声卡", "全屋同步延迟已自适应校准", map[string]string{
+				"声卡":  sp.DisplayName(),
+				"延迟":  fmt.Sprintf("%d ms", rec),
+				"依据":  est.Detail,
+			})
+		}
+	}
+}
+
+func (m *Manager) CalibrateLocalDelay(ctx context.Context, did string) (DelayEstimate, error) {
+	sp, ok := m.store.Snapshot().Speakers[did]
+	if !ok || !sp.IsLocal() {
+		return DelayEstimate{}, fmt.Errorf("本机声卡音箱不存在")
+	}
+	est := m.estimateLocalDelay(ctx, did, nil, true)
+	if err := m.store.Update(func(s *config.State) error {
+		cur, exists := s.Speakers[did]
+		if !exists {
+			return fmt.Errorf("本机声卡音箱不存在")
+		}
+		cur.DelayMS = est.RecommendedMS
+		cur.AutoDelay = true
+		s.Speakers[did] = cur
+		return nil
+	}); err != nil {
+		return est, err
+	}
+	if updated, ok := m.store.Snapshot().Speakers[did]; ok {
+		if r := m.Lookup(dlna.UUID(did)); r != nil {
+			r.Update(updated)
+		}
+	}
+	m.UpdateLocalSpeakerDelay(did, est.RecommendedMS)
+	diagnostics.Event("info", "本机声卡", "全屋同步延迟测算完成", map[string]string{
+		"声卡": sp.DisplayName(),
+		"建议": fmt.Sprintf("%d ms", est.RecommendedMS),
+		"方式": est.Method,
+	})
+	return est, nil
+}
+
+func (m *Manager) RefreshAutoDelays() {
+	state := m.store.Snapshot()
+	for did, sp := range state.Speakers {
+		if !sp.IsLocal() || !sp.AutoDelay {
+			continue
+		}
+		est := m.estimateLocalDelay(m.ctx, did, nil, false)
+		if sp.DelayMS != est.RecommendedMS {
+			targetDID := did
+			rec := est.RecommendedMS
+			_ = m.store.Update(func(s *config.State) error {
+				if cur, exists := s.Speakers[targetDID]; exists && cur.AutoDelay {
+					cur.DelayMS = rec
+					s.Speakers[targetDID] = cur
+				}
+				return nil
+			})
+			if updated, ok := m.store.Snapshot().Speakers[targetDID]; ok {
+				if r := m.Lookup(dlna.UUID(targetDID)); r != nil {
+					r.Update(updated)
+				}
+			}
+		}
+		m.UpdateLocalSpeakerDelay(did, est.RecommendedMS)
+	}
+}
+
+func (m *Manager) LocalAudioDiagnostics() localaudio.Diagnostics {
+	m.mu.RLock()
+	ffmpeg := m.ffmpeg
+	m.mu.RUnlock()
+	if ffmpeg == "" {
+		ffmpeg = findFFmpeg(m.store.Snapshot().FFmpeg)
+	}
+	return localaudio.Discover(localaudio.DiscoverOptions{
+		FFmpegPath: ffmpeg,
+		RuntimeDir: airplay2.RuntimeDir(),
+	})
+}
+
+func (m *Manager) TestLocalAudio(ctx context.Context, alsaDevice string) error {
+	m.mu.RLock()
+	ffmpeg := m.ffmpeg
+	m.mu.RUnlock()
+	if ffmpeg == "" {
+		ffmpeg = findFFmpeg(m.store.Snapshot().FFmpeg)
+	}
+	return localaudio.TestTone(ctx, localaudio.SinkOptions{
+		ALSADevice: alsaDevice,
+		FFmpegPath: ffmpeg,
+		RuntimeDir: airplay2.RuntimeDir(),
+		Analyzer:   m.analyzer,
+		Source:     "local-test",
+	})
+}
+
+func (m *Manager) UpdateLocalSpeakerDelay(did string, delayMS int) {
+	peers := m.multiRoomPeers(did)
+	if len(peers) == 0 {
+		m.local.UpdateDelay(did, 0)
+		return
+	}
+	hasCloudPeer := false
+	for _, peer := range peers {
+		if !peer.Config().IsLocal() {
+			hasCloudPeer = true
+			break
+		}
+	}
+	if hasCloudPeer {
+		m.local.UpdateDelay(did, delayMS)
+		return
+	}
+	// Pure multi-USB group: only keep delay on an active direct-PCM master; followers/DLNA stay at 0 ms.
+	if r := m.Lookup(dlna.UUID(did)); r != nil {
+		info := r.ActivePlayback()
+		if info.AirPlay && !info.Follower {
+			m.local.UpdateDelay(did, delayMS)
+			return
+		}
+	}
+	m.local.UpdateDelay(did, 0)
 }
 
 func (m *Manager) publishTTS(mp3 []byte) (string, error) {
@@ -179,6 +535,22 @@ func (m *Manager) SyncMultiRoom() {
 
 	ctx, cancel := context.WithTimeout(m.ctx, 15*time.Second)
 	defer cancel()
+
+	// Sync active local speaker multi-room alignment delays on group membership changes.
+	for did, sp := range m.store.Snapshot().Speakers {
+		if sp.IsLocal() {
+			if mr.Enabled && selected[did] && len(mr.Speakers) >= 2 {
+				delayMS := sp.DelayMS
+				if sp.AutoDelay {
+					est := m.estimateLocalDelay(m.ctx, did, nil, false)
+					delayMS = est.RecommendedMS
+				}
+				m.UpdateLocalSpeakerDelay(did, delayMS)
+			} else {
+				m.local.UpdateDelay(did, 0)
+			}
+		}
+	}
 
 	// Stop follower renderers that are no longer part of an active multi-room group.
 	var wg sync.WaitGroup
@@ -285,6 +657,9 @@ func (m *Manager) SetSpeakerVolume(ctx context.Context, did string, volume int) 
 	sp, ok := m.store.Snapshot().Speakers[did]
 	if !ok {
 		return "", fmt.Errorf("音箱不存在")
+	}
+	if sp.IsLocal() {
+		return sp.DisplayName(), m.local.Volume(ctx, sp, volume)
 	}
 	return sp.DisplayName(), m.client.Volume(ctx, sp, volume)
 }
@@ -492,6 +867,9 @@ func (m *Manager) Run() {
 }
 func (m *Manager) publish(live *media.Live) (string, func()) {
 	id := config.Random(24)
+	live.SetOnConnect(func(tel media.LiveTelemetry) {
+		m.onLiveStreamTelemetry(tel)
+	})
 	m.mu.Lock()
 	m.live[id] = live
 	base := fmt.Sprintf("http://%s:%d", m.host, m.port)
@@ -573,33 +951,52 @@ func (m *Manager) Apply() error {
 	target := airPlay2Target(state)
 	key := ""
 	if target != "" {
-		key = target + "\x00" + state.Speakers[target].DisplayName() + "\x00" + ffmpeg + fmt.Sprintf("\x00%d", state.AirPlay2Port)
+		sp := state.Speakers[target]
+		key = target + "\x00" + sp.DisplayName() + "\x00" + sp.AudioDevice + "\x00" + ffmpeg + fmt.Sprintf("\x00%d", state.AirPlay2Port)
 	}
 	if m.ap2 != nil && (key != m.ap2Key || !m.ap2.Alive()) {
 		m.ap2.Close()
 		m.ap2 = nil
 	}
+	mpTarget := miPlayTarget(state)
+	mpKey := ""
+	if state.MiPlayEnabled && mpTarget != "" {
+		sp := state.Speakers[mpTarget]
+		mpKey = mpTarget + "\x00" + state.MiPlayName + "\x00" + state.MiPlayDeviceType + "\x00" + sp.AudioDevice + "\x00" + ffmpeg + fmt.Sprintf("\x00%d", state.MiPlayPort)
+	}
+	if m.mp != nil && (mpKey != m.mpKey || !m.mp.Alive()) {
+		m.mp.Close()
+		m.mp = nil
+	}
 	// Protocol registration may take seconds; API writes return before this worker.
 	for did, r := range m.renderers {
 		sp, exists := state.Speakers[did]
-		if !exists || !sp.Enabled || state.Xiaomi.UserID == "" {
+		eligible := exists && sp.Enabled && (sp.IsLocal() || state.Xiaomi.UserID != "")
+		if !eligible {
 			if a := m.air[did]; a != nil {
 				a.Close()
 				delete(m.air, did)
 			}
 			r.Close()
+			if exists && sp.IsLocal() || config.IsLocalDID(did) {
+				m.local.Stop(did)
+			}
 			m.mu.Lock()
 			delete(m.renderers, did)
 			m.mu.Unlock()
 		}
 	}
 	for did, sp := range state.Speakers {
-		if !sp.Enabled || state.Xiaomi.UserID == "" {
+		if !sp.Enabled || (!sp.IsLocal() && state.Xiaomi.UserID == "") {
 			continue
 		}
 		r := m.Lookup(dlna.UUID(did))
 		if r == nil {
-			r = dlna.NewRenderer(m.ctx, sp, m.client, m.proxy, state.DefaultVolume)
+			var ctrl dlna.Controller = m.client
+			if sp.IsLocal() {
+				ctrl = m.local
+			}
+			r = dlna.NewRenderer(m.ctx, sp, ctrl, m.proxy, state.DefaultVolume)
 			r.Notify = func() { m.events.Changed(r) }
 			r.Transcode = m.seekURL
 			r.GroupPeers = m.multiRoomPeers
@@ -611,7 +1008,7 @@ func (m *Manager) Apply() error {
 			r.Update(sp)
 		}
 		nameError := ""
-		if state.AirPlay && ffmpeg != "" && did != target {
+		if state.AirPlay && (ffmpeg != "" || sp.IsLocal()) && did != target {
 			if a := m.air[did]; a != nil {
 				if err = a.Rename(sp.DisplayName()); err != nil {
 					nameError = err.Error()
@@ -622,6 +1019,10 @@ func (m *Manager) Apply() error {
 					nameError = e.Error()
 				} else {
 					a.SetAudioHooks(m.AudioProcess, m.analyzer)
+					if sp.IsLocal() {
+						localDID := did
+						a.SetDirectPCM(m.directPCMOpener(localDID), func() bool { return len(m.multiRoomPeers(localDID)) > 0 })
+					}
 					m.air[did] = a
 				}
 			}
@@ -643,7 +1044,13 @@ func (m *Manager) Apply() error {
 	}
 	ap2Error := ""
 	if target != "" && m.ap2 == nil && !m.noDiscovery {
-		m.ap2, err = airplay2.Start(m.ctx, airplay2.Options{Host: host, Port: state.AirPlay2Port, Name: state.Speakers[target].DisplayName(), Directory: filepath.Join(m.store.Directory(), "airplay2"), Runtime: airplay2.RuntimeDir(), FFmpeg: ffmpeg, Target: m.Lookup(dlna.UUID(target)), Publish: m.publish, Process: m.AudioProcess, Analyzer: m.analyzer, SpeakerDID: target})
+		ap2Opts := airplay2.Options{Host: host, Port: state.AirPlay2Port, Name: state.Speakers[target].DisplayName(), Directory: filepath.Join(m.store.Directory(), "airplay2"), Runtime: airplay2.RuntimeDir(), FFmpeg: ffmpeg, Target: m.Lookup(dlna.UUID(target)), Publish: m.publish, Process: m.AudioProcess, Analyzer: m.analyzer, SpeakerDID: target}
+		if state.Speakers[target].IsLocal() {
+			targetDID := target
+			ap2Opts.DirectPCM = m.directPCMOpener(targetDID)
+			ap2Opts.HasMultiRoomPeer = func() bool { return len(m.multiRoomPeers(targetDID)) > 0 }
+		}
+		m.ap2, err = airplay2.Start(m.ctx, ap2Opts)
 		if err != nil {
 			ap2Error = err.Error()
 		} else {
@@ -651,7 +1058,7 @@ func (m *Manager) Apply() error {
 		}
 	}
 	if state.AirPlay && state.AirPlay2 && target == "" {
-		ap2Error = "请选择一台已启用的音箱并登录小米账号"
+		ap2Error = "请先启用一台音箱或 USB 声卡"
 	}
 	m.mu.Lock()
 	previousError, previousRunning := m.ap2Error, m.ap2Running
@@ -666,6 +1073,54 @@ func (m *Manager) Apply() error {
 		diagnostics.Event(level, "AirPlay 2", "接收组件未就绪", map[string]string{"原因": ap2Error})
 	} else if m.ap2 != nil && !previousRunning {
 		diagnostics.Event("info", "AirPlay 2", "接收组件已就绪", nil)
+	}
+	mpError := ""
+	if state.MiPlayEnabled && mpTarget != "" && m.mp == nil {
+		mpOpts := miplay.Options{
+			Host:          host,
+			Port:          state.MiPlayPort,
+			Name:          state.MiPlayName,
+			DeviceType:    miplay.ParseDeviceType(state.MiPlayDeviceType),
+			Directory:     filepath.Join(m.store.Directory(), "miplay"),
+			FFmpeg:        ffmpeg,
+			InitialVolume: state.DefaultVolume,
+			NoDiscovery:   m.noDiscovery,
+			SpeakerDID:    mpTarget,
+			Target:        m.Lookup(dlna.UUID(mpTarget)),
+			Publish:       m.publish,
+			Process:       m.AudioProcess,
+			Analyzer:      m.analyzer,
+		}
+		if state.Speakers[mpTarget].IsLocal() {
+			targetDID := mpTarget
+			mpOpts.DirectPCM = func(ctx context.Context, sampleRate, channels int, source string) (func([]byte) error, func(), error) {
+				return m.directPCMOpener(targetDID)(ctx, sampleRate, channels, source)
+			}
+			mpOpts.HasMultiRoomPeer = func() bool { return len(m.multiRoomPeers(targetDID)) > 0 }
+		}
+		m.mp, err = miplay.Start(m.ctx, mpOpts)
+		if err != nil {
+			mpError = err.Error()
+		} else {
+			m.mpKey = mpKey
+		}
+	}
+	if state.MiPlayEnabled && mpTarget == "" {
+		mpError = "请先启用一台 USB 声卡或小爱音箱作为小米妙播输出目标"
+	}
+	m.mu.Lock()
+	prevMPError, prevMPRunning := m.mpError, m.mpRunning
+	m.mpError, m.mpRunning = mpError, m.mp != nil && m.mp.Alive()
+	m.mpStatus = m.mp
+	m.mu.Unlock()
+	if mpError != "" && prevMPError != mpError {
+		level := "error"
+		if mpTarget == "" {
+			level = "warn"
+		}
+		diagnostics.Event(level, "小米妙播", "接收组件未就绪", map[string]string{"原因": mpError})
+	} else if m.mp != nil && !prevMPRunning {
+		diagnostics.Event("info", "小米妙播", "接收服务已就绪", map[string]string{"名称": state.MiPlayName, "端口": fmt.Sprint(state.MiPlayPort), "目标": state.Speakers[mpTarget].DisplayName()})
 	}
 	if !m.noDiscovery {
 		if m.discovery == nil {
@@ -711,7 +1166,7 @@ func (m *Manager) Snapshots() []dlna.Snapshot {
 		if r := m.renderers[did]; r != nil {
 			s = r.Snapshot()
 		} else {
-			s = dlna.Snapshot{DID: did, Name: sp.Name, DLNAName: sp.DisplayName(), Hardware: sp.Hardware, Enabled: sp.Enabled, Compatibility: sp.Compatibility, State: "STOPPED", UDN: dlna.UUID(did)}
+			s = dlna.Snapshot{DID: did, Name: sp.Name, DLNAName: sp.DisplayName(), Hardware: sp.Hardware, Type: sp.Type, AudioDevice: sp.AudioDevice, AudioBus: sp.AudioBus, DelayMS: sp.DelayMS, AutoDelay: sp.AutoDelay, Enabled: sp.Enabled, Compatibility: sp.Compatibility, State: "STOPPED", UDN: dlna.UUID(did)}
 		}
 		s.DLNAName = sp.DisplayName()
 		s.NameSync = "synced"
@@ -733,6 +1188,10 @@ func (m *Manager) Info() (host string, port, count int, running, codec bool) {
 	return m.host, m.port, len(m.renderers), m.host != "", m.ffmpeg != ""
 }
 func (m *Manager) stop() {
+	if m.mp != nil {
+		m.mp.Close()
+		m.mp = nil
+	}
 	if m.ap2 != nil {
 		m.ap2.Close()
 		m.ap2 = nil
@@ -749,6 +1208,7 @@ func (m *Manager) stop() {
 		m.http.Close()
 		m.http = nil
 	}
+	m.local.CloseAll()
 	m.mu.Lock()
 	for _, r := range m.renderers {
 		r.Close()
@@ -762,27 +1222,64 @@ func (m *Manager) stop() {
 	m.port = 0
 	m.ap2Status = nil
 	m.ap2Running = false
+	m.mpStatus = nil
+	m.mpRunning = false
 	m.mu.Unlock()
 }
+func speakerEligible(s config.State, sp config.Speaker) bool {
+	return sp.Enabled && (sp.IsLocal() || s.Xiaomi.UserID != "")
+}
 func airPlay2Target(s config.State) string {
-	if !s.AirPlay || !s.AirPlay2 || s.Xiaomi.UserID == "" {
+	if !s.AirPlay || !s.AirPlay2 {
 		return ""
 	}
 	if s.AirPlay2Target != "" {
-		if sp, ok := s.Speakers[s.AirPlay2Target]; ok && sp.Enabled {
+		if sp, ok := s.Speakers[s.AirPlay2Target]; ok && speakerEligible(s, sp) {
 			return s.AirPlay2Target
 		}
 		return ""
 	}
 	ids := []string{}
 	for did, sp := range s.Speakers {
-		if sp.Enabled {
+		if speakerEligible(s, sp) {
 			ids = append(ids, did)
 		}
 	}
 	sort.Strings(ids)
 	if len(ids) > 0 {
 		return ids[0]
+	}
+	return ""
+}
+func miPlayTarget(s config.State) string {
+	if !s.MiPlayEnabled {
+		return ""
+	}
+	if s.MiPlayTarget != "" {
+		if sp, ok := s.Speakers[s.MiPlayTarget]; ok && speakerEligible(s, sp) {
+			return s.MiPlayTarget
+		}
+		return ""
+	}
+	localIDs := []string{}
+	cloudIDs := []string{}
+	for did, sp := range s.Speakers {
+		if !speakerEligible(s, sp) {
+			continue
+		}
+		if sp.IsLocal() {
+			localIDs = append(localIDs, did)
+		} else {
+			cloudIDs = append(cloudIDs, did)
+		}
+	}
+	sort.Strings(localIDs)
+	if len(localIDs) > 0 {
+		return localIDs[0]
+	}
+	sort.Strings(cloudIDs)
+	if len(cloudIDs) > 0 {
+		return cloudIDs[0]
 	}
 	return ""
 }
@@ -793,6 +1290,14 @@ func (m *Manager) AirPlay2Info() (bool, string) {
 		return m.ap2Status.Alive(), m.ap2Status.Error()
 	}
 	return m.ap2Running, m.ap2Error
+}
+func (m *Manager) MiPlayInfo() (running bool, active bool, errMsg string) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if m.mpStatus != nil {
+		return m.mpStatus.Alive(), m.mpStatus.Active(), m.mpStatus.Error()
+	}
+	return m.mpRunning, false, m.mpError
 }
 func (m *Manager) Close() {
 	m.sleepMu.Lock()

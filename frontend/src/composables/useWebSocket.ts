@@ -6,7 +6,7 @@ import { appURL } from '@/utils/basePath'
 
 export interface NowPlaying {
   playing: boolean
-  source: '' | 'dlna' | 'airplay'
+  source: '' | 'dlna' | 'airplay' | 'miplay'
   title: string
   artist: string
   client: string
@@ -31,6 +31,10 @@ export interface StatusMessage {
   type: 'status'
   dlna_running: boolean
   renderers_count: number
+  miplay_enabled?: boolean
+  miplay_running?: boolean
+  miplay_active?: boolean
+  miplay_error?: string
   audio_eq_preset?: string
   audio_eq_bands?: number[]
   audio_eq_profiles?: { id: string; name: string; bands: number[] }[]
@@ -43,6 +47,10 @@ export interface StatusMessage {
     enabled: boolean
     dlna_name: string
     hardware?: string
+    type?: string
+    audio_device?: string
+    audio_bus?: string
+    delay_ms?: number
     transport_state: string
     current_uri: string
     airplay_active: boolean

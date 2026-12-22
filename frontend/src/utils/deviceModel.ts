@@ -32,6 +32,8 @@ const DEVICE_MODEL_MAP: Record<string, DeviceModelInfo> = {
   XMYX01JY: { model: '小爱音箱HD', image: 'L05B.webp' },
   OH2P: { model: 'Xiaomi 智能音箱 Pro', image: 'OH2P.webp' },
   OH2: { model: 'Xiaomi 智能音箱', image: 'OH2.webp' },
+  LOCAL_USB: { model: 'USB 声卡 / DAC', image: '' },
+  LOCAL_AUDIO: { model: '本机声卡', image: '' },
 }
 
 const FALLBACK_IMAGE = 'L05B.webp'
@@ -45,7 +47,13 @@ export function getDeviceModelInfo(hardware: string): DeviceModelInfo {
   return { model: h || '未知音箱', image: FALLBACK_IMAGE }
 }
 
-/** 型号图片的可访问 URL */
+/** 型号图片的可访问 URL；本机 / USB 声卡返回空字符串以渲染专属图标 */
 export function getDeviceImageUrl(hardware: string): string {
-  return new URL(`devicespic/${getDeviceModelInfo(hardware).image}`, document.baseURI).href
+  const image = getDeviceModelInfo(hardware).image
+  if (!image) return ''
+  return new URL(`devicespic/${image}`, document.baseURI).href
+}
+
+export function isLocalHardware(hardware?: string): boolean {
+  return hardware === 'LOCAL_USB' || hardware === 'LOCAL_AUDIO'
 }

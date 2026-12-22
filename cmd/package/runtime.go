@@ -93,7 +93,7 @@ func verifyRuntime(dir, arch string) error {
 		}
 		rel, _ := filepath.Rel(dir, path)
 		rel = filepath.ToSlash(rel)
-		if strings.HasPrefix(rel, "bin/") || strings.HasPrefix(rel, "lib/") || strings.HasPrefix(rel, "licenses/") {
+		if strings.HasPrefix(rel, "bin/") || strings.HasPrefix(rel, "lib/") || strings.HasPrefix(rel, "share/") || strings.HasPrefix(rel, "licenses/") {
 			if !checked[rel] {
 				return fmt.Errorf("unchecked native runtime file: %s", rel)
 			}
