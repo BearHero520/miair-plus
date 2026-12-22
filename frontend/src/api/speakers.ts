@@ -30,8 +30,11 @@ export interface LocalAudioDevice {
   name: string
   card_name: string
   pcm_name: string
-  alsa_device: string
+  alsa_name: string
+  alsa_device?: string
   bus: 'usb' | 'pci' | 'hdmi' | 'virtual' | 'other' | string
+  is_usb?: boolean
+  hardware?: string
   usb_vendor?: string
   usb_product?: string
 }

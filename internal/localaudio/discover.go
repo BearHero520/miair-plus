@@ -73,7 +73,7 @@ type cardInfo struct {
 }
 
 var (
-	cardHeaderRe = regexp.MustCompile(`^\s*(\d+)\s+\[([^\]]+)\]:\s*([^-\s][^-\n]*?)\s*-\s*(.+)$`)
+	cardHeaderRe = regexp.MustCompile(`^\s*(\d+)\s+\[([^\]]+)\]:\s*(.+?)\s+-\s+(.+)$`)
 	pcmLineRe    = regexp.MustCompile(`^\s*(\d+)-(\d+):\s*(.*)$`)
 
 	backendCacheMu sync.Mutex
@@ -350,6 +350,9 @@ func parseProcPCM(path string, cards map[int]cardInfo, sysRoot string) []Device 
 		}
 
 		card, hasCard := cards[cardIdx]
+		if strings.EqualFold(card.id, "pcsp") || strings.EqualFold(card.driver, "PC-Speaker") || strings.Contains(strings.ToLower(pcmName), "pcspeaker") {
+			continue
+		}
 		cardID := sanitizeToken(card.id)
 		alsaName := fmt.Sprintf("plughw:%d,%d", cardIdx, devIdx)
 		didKey := fmt.Sprintf("card%d", cardIdx)

@@ -32,11 +32,14 @@ func TestDiscoverLinuxUSBAndOnboardCards(t *testing.T) {
                       HDA Intel PCH at 0xa1230000 irq 130
  1 [DAC            ]: USB-Audio - FiiO K11
                       Guangzhou FiiO Electronics Technology Co., Ltd FiiO K11 at usb-0000:00:14.0-2, high speed
+ 2 [pcsp           ]: PC-Speaker - pcsp
+                      Internal PC-Speaker at port 0x61
 `
 	pcmText := `00-00: ALC897 Analog : ALC897 Analog : playback 1 : capture 1
 00-03: HDMI 0 : HDMI 0 : playback 1
 01-00: USB Audio : USB Audio : playback 1 : capture 1
 01-01: USB Mic : USB Mic : capture 1
+02-00: pcspeaker : pcsp : playback 1
 `
 	if err := os.WriteFile(filepath.Join(procAsound, "cards"), []byte(cardsText), 0644); err != nil {
 		t.Fatal(err)
@@ -77,8 +80,8 @@ func TestDiscoverLinuxUSBAndOnboardCards(t *testing.T) {
 	if diagDenied.Devices[0].Hardware != "LOCAL_USB" || diagDenied.Devices[0].USBProduct != "FiiO K11 USB DAC" {
 		t.Fatalf("unexpected USB metadata: %+v", diagDenied.Devices[0])
 	}
-	if diagDenied.Devices[1].Bus != "pci" || diagDenied.Devices[2].Bus != "hdmi" {
-		t.Fatalf("expected pci then hdmi ordering, got %+v", diagDenied.Devices)
+	if diagDenied.Devices[1].Bus != "pci" || diagDenied.Devices[1].CardName != "HDA Intel PCH" || diagDenied.Devices[2].Bus != "hdmi" {
+		t.Fatalf("expected pci (HDA Intel PCH) then hdmi ordering, got %+v", diagDenied.Devices)
 	}
 
 	// EBUSY on an open PCM device proves permission is granted.

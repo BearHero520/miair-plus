@@ -69,7 +69,7 @@
               <span v-if="isLocalEnabled(dev.did)" class="enabled-badge">已启用</span>
             </div>
             <div class="local-device-tech">
-              <code>{{ dev.alsa_device }}</code>
+              <code>{{ devAlsaName(dev) }}</code>
               <span v-if="dev.card_name && dev.card_name !== dev.name">· {{ dev.card_name }}</span>
             </div>
           </div>
@@ -77,10 +77,10 @@
             <n-button
               size="small"
               secondary
-              :loading="testingDevice === dev.alsa_device"
+              :loading="testingDevice === devAlsaName(dev)"
               :disabled="!canTestLocalAudio || !!testingDevice"
               :title="testDisabledReason"
-              @click="doTestDevice(dev.alsa_device, savedLocalName(dev))"
+              @click="doTestDevice(devAlsaName(dev), savedLocalName(dev))"
             >
               <template #icon><n-icon><MusicalNotesOutline /></n-icon></template>
               测试发声
@@ -430,6 +430,10 @@ function savedLocalName(dev: LocalAudioDevice): string {
   return saved?.dlna_name || saved?.name || dev.name
 }
 
+function devAlsaName(dev: LocalAudioDevice): string {
+  return dev.alsa_name || dev.alsa_device || ''
+}
+
 function isAutoDelay(row: SpeakerStatus): boolean {
   if (typeof autoDelayDraft.value[row.did] === 'boolean') {
     return autoDelayDraft.value[row.did]
@@ -509,7 +513,7 @@ async function doToggleLocal(dev: LocalAudioDevice, enabled: boolean) {
       did: dev.did,
       name: existing?.name || dev.name,
       dlna_name: existing?.dlna_name || '',
-      audio_device: dev.alsa_device,
+      audio_device: devAlsaName(dev),
       audio_bus: dev.bus,
       hardware: dev.bus === 'usb' ? 'LOCAL_USB' : 'LOCAL_AUDIO',
       enabled,
