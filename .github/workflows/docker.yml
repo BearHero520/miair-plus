@@ -129,8 +129,9 @@ jobs:
           DOCKERHUB_USERNAME: bearhero
           DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
           DOCKERHUB_REPO: bearhero/miair-plus
-          SHORT_DESCRIPTION: "MiAir Plus: 小爱音箱/USB声卡无线音频中枢，支持 AirPlay 1/2、DLNA、小米妙播、全屋同步、EQ、音乐闹钟与AI语音 (amd64/arm64)"
+          SHORT_DESCRIPTION: "小爱音箱/USB声卡: AirPlay 2/DLNA/小米妙播/全屋同步/EQ/闹钟/AI (amd64/arm64)"
           README_PATH: packaging/docker/README.md
+          SYNC_ONLY: ${{ github.event_name == 'workflow_dispatch' && inputs.sync_description_only }}
         run: |
           python3 - <<'PY'
           import json
@@ -144,14 +145,17 @@ jobs:
           repo = os.environ["DOCKERHUB_REPO"]
           short_desc = os.environ["SHORT_DESCRIPTION"].strip()
           readme_path = os.environ["README_PATH"]
+          sync_only = os.environ.get("SYNC_ONLY", "").lower() == "true"
 
           with open(readme_path, "r", encoding="utf-8") as f:
               full_desc = f.read()
 
-          if len(short_desc) > 100:
-              raise SystemExit(f"Short description exceeds 100 characters ({len(short_desc)})")
-          if len(full_desc.encode("utf-8")) > 25000:
-              raise SystemExit(f"Full description exceeds 25000 bytes ({len(full_desc.encode('utf-8'))})")
+          short_bytes = len(short_desc.encode("utf-8"))
+          full_bytes = len(full_desc.encode("utf-8"))
+          if short_bytes > 100:
+              raise SystemExit(f"Short description exceeds 100 UTF-8 bytes ({short_bytes})")
+          if full_bytes > 25000:
+              raise SystemExit(f"Full description exceeds 25000 bytes ({full_bytes})")
 
           def req(method, url, payload, headers=None):
               data = json.dumps(payload).encode("utf-8")
@@ -184,9 +188,17 @@ jobs:
               {"description": short_desc, "full_description": full_desc},
               headers={"Authorization": f"Bearer {access_token}"},
           )
+          if status == 403 and "insufficient scope" in body.lower() and not sync_only:
+              print(
+                  "::warning::Skipped Docker Hub description sync: DOCKERHUB_TOKEN needs "
+                  "'Read, Write, Delete' scope to update repository metadata. "
+                  "Docker image publishing succeeded.",
+                  file=sys.stderr,
+              )
+              sys.exit(0)
           if status not in (200, 204):
               print(f"::error::Docker Hub description update failed ({status}): {body}", file=sys.stderr)
               sys.exit(1)
 
-          print(f"Updated Docker Hub description & overview for {repo} (short={len(short_desc)} chars, full={len(full_desc.encode('utf-8'))} bytes)")
+          print(f"Updated Docker Hub description & overview for {repo} (short={short_bytes} bytes, full={full_bytes} bytes)")
           PY
