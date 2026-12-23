@@ -67,7 +67,7 @@ docker run -d --name miair-plus --network host --restart unless-stopped \
 
 GitHub Actions 的 `Build and publish Docker` 使用原生 amd64 / arm64 runner 分别构建，验证 FFmpeg、AirPlay 2 真实接收器、HTTP 页面、账号数据重启持久化、健康检查与优雅停止。两种架构均通过后才发布合并标签。
 
-仓库 Actions Secret `DOCKERHUB_TOKEN` 需要 Docker Hub 用户 `bearhero` 的 Read & Write 令牌。推送 `v*` 正式版本 Git 标签（如 `v2.2.0`）会自动发布同名镜像标签（`v2.2.0`、`2.2.0`）及 `latest`（带 `-alpha` / `-beta` 等预发布后缀不会覆盖 `latest`）；手动运行工作流默认发布 `edge`，也可自定义标签并选择是否更新 `latest`。构建镜像归档保留 7 天，即使发布凭据缺失也能取得测试通过的构建产物。
+仓库 Actions Secret `DOCKERHUB_TOKEN` 需要 Docker Hub 用户 `bearhero` 的令牌（推送镜像需 Read & Write；同步 Docker Hub 仓库简介与 Overview 说明见 `packaging/docker/README.md`，需带 Read、Write & Delete 权限）。推送 `v*` 正式版本 Git 标签（如 `v2.2.0`）会自动发布同名镜像标签（`v2.2.0`、`2.2.0`）、`latest`（带 `-alpha` / `-beta` 等预发布后缀不会覆盖 `latest`）并自动同步仓库说明；手动运行工作流默认发布 `edge`，也可自定义标签、选择是否更新 `latest` 或勾选 `sync_description_only` 仅同步 Docker Hub 说明。构建镜像归档保留 7 天，即使发布凭据缺失也能取得测试通过的构建产物。
 
 ```sh
 git tag v2.2.0
