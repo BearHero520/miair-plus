@@ -1,8 +1,19 @@
 name: Build and publish Docker
 on:
   workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Docker image tag to publish (e.g. v2.2.0 or edge)'
+        type: string
+        default: 'edge'
+      publish_latest:
+        description: 'Also update the latest tag'
+        type: boolean
+        default: false
   push:
-    tags: ['docker-*']
+    tags:
+      - 'v*'
+      - 'docker-*'
 permissions:
   contents: read
 concurrency:
@@ -61,15 +72,42 @@ jobs:
           pattern: docker-*
           merge-multiple: true
       - name: Publish multi-platform manifest
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_PUBLISH_LATEST: ${{ inputs.publish_latest }}
         run: |
+          set -euo pipefail
           image="bearhero/miair-plus"
           for arch in amd64 arm64; do
             docker load -i "image-$arch.tar.gz"
             docker push "$image:build-${GITHUB_SHA}-$arch"
           done
-          tag="${GITHUB_REF_NAME}"
-          if [[ "$GITHUB_REF_TYPE" != tag ]]; then tag="edge"; fi
+
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            tag="${GITHUB_REF_NAME}"
+          else
+            tag="${INPUT_TAG:-edge}"
+          fi
+
+          if [[ ! "$tag" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$ ]]; then
+            echo "::error::Invalid Docker image tag: $tag"
+            exit 1
+          fi
+
           tags=(--tag "$image:$tag")
-          if [[ "$tag" == docker-* ]]; then tags+=(--tag "$image:latest"); fi
+          if [[ "$tag" =~ ^v([0-9]+\.[0-9]+\.[0-9]+.*)$ ]]; then
+            semver="${BASH_REMATCH[1]}"
+            tags+=(--tag "$image:$semver")
+            if [[ "$GITHUB_REF_TYPE" == tag && "$semver" != *-* ]]; then
+              tags+=(--tag "$image:latest")
+            fi
+          elif [[ "$GITHUB_REF_TYPE" == tag && "$tag" == docker-* ]]; then
+            tags+=(--tag "$image:latest")
+          fi
+
+          if [[ "$GITHUB_REF_TYPE" != tag && "$INPUT_PUBLISH_LATEST" == "true" && "$tag" != "latest" ]]; then
+            tags+=(--tag "$image:latest")
+          fi
+
           docker buildx imagetools create "${tags[@]}" "$image:build-${GITHUB_SHA}-amd64" "$image:build-${GITHUB_SHA}-arm64"
           docker buildx imagetools inspect "$image:$tag"

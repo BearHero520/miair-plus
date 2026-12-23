@@ -1,6 +1,6 @@
 # Docker 部署
 
-镜像：`bearhero/miair-plus:docker-2.2.0`（Docker Hub），支持 Linux amd64 / arm64。
+镜像：`bearhero/miair-plus:v2.2.0`（Docker Hub，同时提供 `2.2.0` 与 `latest`），支持 Linux amd64 / arm64。
 `latest` 指向最新的 Docker 正式发布；固定版本标签方便回退。Docker 版本与 FPK 共用应用源码，当前应用版本为 2.2.0。
 
 ## 安装
@@ -67,11 +67,11 @@ docker run -d --name miair-plus --network host --restart unless-stopped \
 
 GitHub Actions 的 `Build and publish Docker` 使用原生 amd64 / arm64 runner 分别构建，验证 FFmpeg、AirPlay 2 真实接收器、HTTP 页面、账号数据重启持久化、健康检查与优雅停止。两种架构均通过后才发布合并标签。
 
-仓库 Actions Secret `DOCKERHUB_TOKEN` 需要 Docker Hub 用户 `bearhero` 的 Read & Write 令牌。推送 `docker-*` Git 标签发布同名镜像标签及 `latest`；手动运行发布 `edge`。构建镜像归档保留 7 天，即使发布凭据缺失也能取得测试通过的构建产物。
+仓库 Actions Secret `DOCKERHUB_TOKEN` 需要 Docker Hub 用户 `bearhero` 的 Read & Write 令牌。推送 `v*` 正式版本 Git 标签（如 `v2.2.0`）会自动发布同名镜像标签（`v2.2.0`、`2.2.0`）及 `latest`（带 `-alpha` / `-beta` 等预发布后缀不会覆盖 `latest`）；手动运行工作流默认发布 `edge`，也可自定义标签并选择是否更新 `latest`。构建镜像归档保留 7 天，即使发布凭据缺失也能取得测试通过的构建产物。
 
 ```sh
-git tag docker-2.2.0
-git push origin docker-2.2.0
+git tag v2.2.0
+git push origin v2.2.0
 ```
 
 CI 的原生组件测试不代替真实小爱音箱、手机与 NAS 的投送验收。
